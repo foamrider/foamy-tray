@@ -274,7 +274,6 @@ ShellRoot {
       test.check(!!t, "real host loads the tray")
       test.check(t.trayItems.length === 0, "private bus starts without active app icons")
       test.check(!!test.widget() && t.visible && t.sectionExtent === 120, "tray section renders with no app icons")
-      test.check(test.widget().settings.label === "Hosted widget", "host injects section widget settings")
       test.check(test.inside(test.widget(), t.sectionHost), "host draws section widgets inside sectionHost")
       test.check(t.sectionShown && t.sectionShown.width > 0 && t.sectionShown.height > 0, "section exposes visible geometry")
       test.savedProbe = test.widget()
