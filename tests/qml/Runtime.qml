@@ -298,6 +298,11 @@ ShellRoot {
   FileView {
     id: status
     path: Quickshell.env("FOAMY_TRAY_STATUS")
+    // A failed write never reaches the fixture: stop here and name the
+    // cause, instead of a later settle that times out and blames the tray.
+    onSaveFailed: function (error) {
+      test.check(false, "writing the fixture's status file failed: " + FileViewError.toString(error))
+    }
   }
   FileView {
     id: events
@@ -608,9 +613,32 @@ ShellRoot {
       test.shot("tab")
       break
     case 42:
-      for (var n = 0; n < 41; n++)
+      // Every row of this menu is a plain entry, so row n starts at
+      // n * controlHeight. Check after every key: at the end of the menu,
+      // revealing the row and jumping to the bottom look the same.
+      var rowHeight = FoamyStyle.controlHeight
+      var hiddenRow = -1
+      var cursorInView = function () {
+        var top = m.cursor.index * rowHeight
+        return top >= m.flick.contentY && top + rowHeight <= m.flick.contentY + m.flick.height + 0.5
+      }
+      for (var n = 0; n < 41 && hiddenRow < 0; n++) {
         m.moveRequested(0, 1)
+        if (!cursorInView())
+          hiddenRow = m.cursor.index
+      }
+      test.check(hiddenRow < 0, "Down keeps the lit row in view: row " + hiddenRow + " at contentY " + m.flick.contentY)
       test.check(m.cursor.index === 40 && m.flick.interactive && m.flick.contentY > 0 && m.flick.contentY + m.flick.height >= m.flick.contentHeight - 1, "the keyboard cursor's row is scrolled into view in a long menu: " + m.flick.contentY + " of " + m.flick.contentHeight + " px")
+      for (n = 0; n < 40 && hiddenRow < 0; n++) {
+        m.moveRequested(0, -1)
+        if (!cursorInView())
+          hiddenRow = m.cursor.index
+      }
+      test.check(hiddenRow < 0 && m.cursor.index === 0 && m.flick.contentY === 0, "Up keeps the lit row in view back to the top: row " + (hiddenRow < 0 ? m.cursor.index : hiddenRow) + " at contentY " + m.flick.contentY)
+      // Close it scrolled down and lit, for the reopen check below.
+      for (n = 0; n < 40; n++)
+        m.moveRequested(0, 1)
+      test.check(m.cursor.index === 40 && m.flick.contentY > 0, "the long menu is scrolled before it closes: " + m.flick.contentY)
       t.menuPopup.close()
       break
     case 43:
@@ -755,15 +783,23 @@ ShellRoot {
       }, "an app without a DBusMenu is shown"))
         break
       test.check(!t.trayItems[test.plain].hasMenu && !t.trayItems[test.plain].menu, "and Quickshell reports no menu for it")
-      var plainIcon = t.trayAnchor(test.plain)
-      ev.mouseMove(plainIcon, plainIcon.width / 2, plainIcon.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+      // Hover the second app, whose title is 20,000 characters long: the
+      // host sizes its tooltip to the text the hover hands it. Only one
+      // hover per run: once the host's tooltip popup is up, the offscreen
+      // run delivers no further hover to the bar.
+      var secondIcon = t.trayAnchor(test.appIndex(t, "foamy-second"))
+      ev.mouseMove(secondIcon, secondIcon.width / 2, secondIcon.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       break
     case 62:
       // The host shows a tooltip only while the icon reports the hover.
       if (!test.settle(function () {
-        return bar.tooltipShown && bar.tooltipTarget === t.trayAnchor(test.plain) && bar.tooltipText === "Plain app"
+        return bar.tooltipShown && bar.tooltipTarget === t.trayAnchor(test.appIndex(t, "foamy-second"))
       }, "hovering an icon shows its tooltip through the host"))
         break
+      var hoverLines = bar.tooltipText.split("\n")
+      test.check(bar.tooltipText.indexOf("<b>Second</b> AAA") === 0 && hoverLines.length <= FoamyText.TOOLTIP_LINES && hoverLines.every(function (line) {
+        return line.length <= FoamyText.TOOLTIP_CHARS
+      }), "a hovered app's oversized tooltip reaches the host bounded: " + hoverLines.length + " lines, " + bar.tooltipText.length + " chars")
       test.clickIcon(test.plain, Qt.RightButton)
       test.check(!t.trayMenuOpen && !t.menuPopup.open, "right-click on it opens no menu card")
       test.clickIcon(test.plain, Qt.LeftButton)
@@ -780,6 +816,10 @@ ShellRoot {
         return line.indexOf("/org/foamy/Plain ") === 0
       })
       test.check(JSON.stringify(plainLog) === JSON.stringify(["/org/foamy/Plain - activate", "/org/foamy/Plain - secondary-activate"]), "left-click activates, middle-click secondary-activates, right-click calls nothing: " + JSON.stringify(plainLog))
+      // A light bar: its foreground (bar.text) is dark while the shell's
+      // global foreground stays light, so a glyph that ignores the bar's
+      // colour is seen.
+      Commons.Color.shellValues = test.lightTheme
       // The glyphs setting from the host's layout entry, as in shell.json.
       test.configure("right", true, true, {
         id: "foamy.tray",
@@ -797,7 +837,9 @@ ShellRoot {
       var parts = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test")))
       test.check(parts.glyphs.every(function (g) {
         return Qt.colorEqual(g.color, t.foreground)
-      }) && parts.images.length === 0, "the glyph takes the bar's foreground and hides the icon: " + parts.glyphs.length + " glyphs, " + parts.images.length + " images")
+      }) && t.foreground.r < 0.5 && parts.images.length === 0, "the glyph takes the light bar's foreground and hides the icon: " + parts.glyphs.length + " glyphs, " + parts.images.length + " images, " + parts.glyphs.map(function (g) {
+        return g.color
+      }))
       test.clickIcon(test.appIndex(t, "foamy-test"), Qt.LeftButton)
       break
     case 65:
@@ -817,6 +859,7 @@ ShellRoot {
         return parts.glyphs.length === 0 && parts.images.length === 1
       }, "a malformed glyphs setting keeps the app's icon"))
         break
+      Commons.Color.shellValues = {}
       test.configure("right", true)
       test.finish()
       break
