@@ -228,8 +228,11 @@ second_menu = Menu(
     "/org/foamy/Two/Menu",
     "/org/foamy/Two",
     [
-        # An in-memory icon (icon-data), as most toolkits send.
-        (1, {"label": "Second action", "icon-data": dbus.ByteArray(THEME_PNG.read_bytes())}, []),
+        # An in-memory icon (icon-data), as most toolkits send, and a label
+        # with markup, which the menu must draw as plain text.
+        (1, {"label": "<b>Second</b> action", "icon-data": dbus.ByteArray(THEME_PNG.read_bytes())}, []),
+        # A menu taller than any screen, so it scrolls.
+        *[(100 + n, {"label": f"Item {n}"}, []) for n in range(1, 41)],
     ],
 )
 # Spotify's real menu layout (busctl, read-only).

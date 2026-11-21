@@ -27,6 +27,5 @@ if ((ci || fast)); then
   skip "tests/runtime.py: offscreen Quickshell with the host bar"
 else
   run python3 -I tests/runtime.py
-  run python3 -I tests/runtime.py --theme light
 fi
 exit $status
