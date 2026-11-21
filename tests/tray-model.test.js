@@ -129,6 +129,15 @@ test("the app's most recently focused window wins", () => {
   assert.equal(Model.appWindow(app, [{ wmClass: "firefox", address: "0x1" }]), null)
   assert.equal(Model.appWindow(app, []), null)
   assert.equal(Model.appWindow(null, windows), null)
+  // The address goes into a Hyprland dispatch expression: anything but hex
+  // digits is never returned, even for the most recently focused window.
+  for (const address of ['0x1" }) x("', "0xZZ", "address:0x1", "0x", "0x0x1", "1 2"])
+    assert.equal(Model.appWindow(app, [{ wmClass: "Spotify", address, focusOrder: 0 }]), null, JSON.stringify(address))
+  const mixed = [
+    { wmClass: "Spotify", address: '0x1" }) x("', focusOrder: 0 },
+    { wmClass: "Spotify", address: "AB12", focusOrder: 3 }
+  ]
+  assert.equal(Model.appWindow(app, mixed).address, "0xAB12")
 })
 
 test("finds the menu entry that shows the window", () => {
