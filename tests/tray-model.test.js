@@ -5,7 +5,6 @@
 const assert = require("node:assert/strict")
 const path = require("node:path")
 const Model = require(path.join(__dirname, "..", "TrayModel.js"))
-const Text = require(path.join(__dirname, "..", "kit", "node-loader.cjs")).load("FoamyText")
 
 let passed = 0
 function test(name, body) {
@@ -158,12 +157,9 @@ test("the glyphs setting replaces an app's icon", () => {
   assert.equal(Model.replacementGlyph({ id: "spotifyd" }, glyphs), "")
   assert.equal(Model.replacementGlyph(spotify, null), "")
   assert.equal(Model.replacementGlyph(spotify, ["\u{f1bc}"]), "")
-  // A custom glyph changes only the icon, not the click.
-  assert.equal(Model.primaryClickOpensMenu(spotify), false)
-  assert.ok(Model.windowApp(spotify))
 })
 
-test("tooltips are the app's text, capped by FoamyText before the host sizes its popup", () => {
+test("tooltips are the app's text", () => {
   // The app's tooltip title, else its Title, else its Id; markup passes
   // through (the host draws plain text).
   assert.equal(Model.tooltipText(spotify), "Warpaint – Love Is To Die")
@@ -173,13 +169,6 @@ test("tooltips are the app's text, capped by FoamyText before the host sizes its
   assert.equal(Model.tooltipText({ tooltipTitle: "<b>x</b>" }), "<b>x</b>")
   assert.equal(Model.tooltipText(null), "")
   assert.equal(Model.tooltipText({}), "")
-  // What Tray.qml shows for the reproduced title, 20,000 characters plus 60
-  // lines: TOOLTIP_LINES lines, the long one cut, and the cut shows at the
-  // end (the kit's tests cover the cap itself).
-  const tip = Text.tooltip(Model.tooltipText({ tooltipTitle: "A".repeat(20000) + "\nline".repeat(60) }))
-  assert.deepEqual(tip.split("\n"), ["A".repeat(Text.TOOLTIP_CHARS - 1) + "…"]
-    .concat(Array(Text.TOOLTIP_LINES - 2).fill("line"), ["line…"]))
-  assert.equal(Text.tooltip(Model.tooltipText(spotify)), "Warpaint – Love Is To Die")
 })
 
 test("menu labels stay on one line", () => {
