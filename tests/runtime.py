@@ -203,6 +203,8 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
         print("\n".join("    " + line for line in (run.failures() + errors or run.log.splitlines()[-40:])))
         for line in host_commands:
             print(f"    host command run: {line}")
+        # The log is in run.base; the socket directory holds only dead sockets.
+        shutil.rmtree(run.sockets)
         print(f"    log kept at {run.base}")
         return False
     if shots:
