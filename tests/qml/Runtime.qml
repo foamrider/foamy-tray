@@ -16,9 +16,10 @@ import "plugin/kit/FoamyText.js" as FoamyText
 // Bar.qml (Omarchy 4.5) hosts Foamy Tray, and four synthetic apps on a
 // private D-Bus session supply tray items and DBusMenus. Covers the
 // tray-section hooks (sectionHost, sectionEdge, sectionShown, tray layout,
-// drag drop target), passive items, the open-panel mark, and the menu's
-// keyboard cursor, submenus, Esc, Tab between app menus and activation, and
-// right-click on an app without a DBusMenu.
+// drag drop target), passive items, the open-panel mark, real mouse
+// buttons and hover on the icons, the glyphs setting, and the menu's
+// keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
+// activation and reset on close, and an app without a DBusMenu.
 ShellRoot {
   id: test
   property int checks: 0

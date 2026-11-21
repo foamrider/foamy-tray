@@ -98,10 +98,13 @@ swapped for an offscreen one. Four synthetic
 apps on the harness's private D-Bus session provide tray items and
 menus (one has none), so the desktop's own tray is never seen or touched, and no host script
 runs. It checks the 4.5 tray-section hooks in all four bar positions, the
-menu's keyboard model, and app data the tray must bound: an oversized
-tooltip, a multi-line menu label, menu icons that name FIFOs (by path
-and through the app's icon directory), an app whose icon goes away while
-its menu is open, and right-click on an app without a menu. `--shots DIR` saves screenshots.
+mouse buttons and hover on an icon, the `glyphs` setting, the menu's
+keyboard model, a menu that stays open while other apps come and go,
+long menus that keep the cursor in view and reopen at the top, and app
+data the tray must bound: an oversized tooltip, a multi-line menu label,
+a label with markup, menu icons that name FIFOs (by path and through the
+app's icon directory), an app whose icon goes away while its menu is
+open, and right-click on an app without a menu. `--shots DIR` saves screenshots.
 
 Test dependencies: `node`, `python`, `python-dbus`, `python-gobject`,
 `python-pillow` (screenshots only), `dbus` (`dbus-daemon`), `quickshell`,
