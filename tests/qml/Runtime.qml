@@ -1,4 +1,5 @@
 import QtQuick
+import QtTest
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -84,6 +85,12 @@ ShellRoot {
           walk(item.children[j])
       })(menuItem)
     return labels
+  }
+  // A real mouse click in the middle of the index-th tray icon, through
+  // its MouseArea.
+  function clickIcon(index, button) {
+    var anchor = tray().trayAnchor(index)
+    ev.mouseClick(anchor, anchor.width / 2, anchor.height / 2, button, Qt.NoModifier, -1)
   }
   function check(ok, message) {
     if (!ok) {
@@ -276,6 +283,10 @@ ShellRoot {
       "popups.border": "#404040"
     })
 
+  TestEvent {
+    id: ev
+  }
+
   // One stage per turn of the event loop, so bindings and signals settle in between.
   Timer {
     id: driver
@@ -412,7 +423,7 @@ ShellRoot {
       }) === String.fromCharCode(0xf1b6) && TrayModel.replacementGlyph({
         id: "remmina-icon"
       }) === String.fromCharCode(0xeb3a), "escaped Nerd Font glyphs survive in the QML engine")
-      t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      test.clickIcon(test.first, Qt.RightButton)
       break
     case 32:
       if (!test.settle(function () {
@@ -623,14 +634,23 @@ ShellRoot {
       }, "an app without a DBusMenu is shown"))
         break
       test.check(!t.trayItems[test.plain].hasMenu && !t.trayItems[test.plain].menu, "and Quickshell reports no menu for it")
-      // Right-click goes through the same path as the MouseArea's press.
-      t.trayAnchor(test.plain).displayMenu()
-      test.check(!t.trayMenuOpen && !t.menuPopup.open, "right-click on it opens no menu card")
-      // A middle-click after it: D-Bus keeps one connection's calls in
-      // order, so any call the right-click made arrives before this one.
-      t.trayItems[test.plain].secondaryActivate()
+      var plainIcon = t.trayAnchor(test.plain)
+      ev.mouseMove(plainIcon, plainIcon.width / 2, plainIcon.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       break
     case 53:
+      // The host shows a tooltip only while the icon reports the hover.
+      if (!test.settle(function () {
+        return bar.tooltipShown && bar.tooltipTarget === t.trayAnchor(test.plain) && bar.tooltipText === "Plain app"
+      }, "hovering an icon shows its tooltip through the host"))
+        break
+      test.clickIcon(test.plain, Qt.RightButton)
+      test.check(!t.trayMenuOpen && !t.menuPopup.open, "right-click on it opens no menu card")
+      test.clickIcon(test.plain, Qt.LeftButton)
+      test.clickIcon(test.plain, Qt.MiddleButton)
+      break
+    case 54:
+      // D-Bus keeps one connection's calls in order: once the middle-click's
+      // call is in, any call of the clicks before it is too.
       if (!test.settle(function () {
         return test.eventLog().indexOf("/org/foamy/Plain - secondary-activate") !== -1
       }, "a middle-click on it reaches the app"))
@@ -638,7 +658,7 @@ ShellRoot {
       var plainLog = test.eventLog().split("\n").filter(function (line) {
         return line.indexOf("/org/foamy/Plain ") === 0
       })
-      test.check(JSON.stringify(plainLog) === JSON.stringify(["/org/foamy/Plain - secondary-activate"]), "right-click on it calls nothing on the app: " + JSON.stringify(plainLog))
+      test.check(JSON.stringify(plainLog) === JSON.stringify(["/org/foamy/Plain - activate", "/org/foamy/Plain - secondary-activate"]), "left-click activates, middle-click secondary-activates, right-click calls nothing: " + JSON.stringify(plainLog))
       test.finish()
       break
     }
