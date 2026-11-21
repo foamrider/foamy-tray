@@ -33,6 +33,7 @@ ShellRoot {
   property int plain: -1
   readonly property string shots: Quickshell.env("FOAMY_TRAY_SHOTS") || ""
   readonly property string theme: Quickshell.env("FOAMY_TRAY_THEME") || "dark"
+  readonly property bool flipsTheme: !shots && theme !== "light"
 
   // Stages run back to back. A stage whose check needs an asynchronous
   // result (the fixture's status poll, a D-Bus round trip, the bar's
@@ -460,8 +461,25 @@ ShellRoot {
       // and then even this four-row menu scrolls.
       test.check(m.flick.contentHeight <= m.flick.height + 0.5 && !m.flick.interactive, "a short menu shows every row without scrolling: " + m.flick.contentHeight + " in " + m.flick.height + " px")
       test.shot("menu")
+      // The menu body is first built here, in the dark theme: switch the
+      // open menu to a light one (screenshots keep their theme).
+      if (test.flipsTheme)
+        Commons.Color.shellValues = test.lightTheme
       break
     case 33:
+      if (test.flipsTheme) {
+        var stations = [];
+        (function walk(item) {
+            if (item.text === "Stations" && item.color !== undefined)
+              stations.push(item)
+            for (var i = 0; i < item.children.length; i++)
+              walk(item.children[i])
+          })(m)
+        test.check(stations.length === 1 && stations[0].color.r < 0.5, "menu text follows a light theme: " + stations.map(function (s) {
+          return s.color
+        }))
+        Commons.Color.shellValues = {}
+      }
       m.moveRequested(0, 1)
       m.moveRequested(0, 1)
       test.check(m.cursor.index === 1 && m.entryAt(m.cursor.index).text === "Stations", "Down moves the single cursor")
