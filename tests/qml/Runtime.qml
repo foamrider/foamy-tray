@@ -563,6 +563,12 @@ ShellRoot {
       }, "left-click on Spotify triggers Show Spotify"))
         break
       test.check(test.eventLog().indexOf("/org/foamy/Spotify - activate") === -1 && !t.trayMenuOpen, "and neither sends Activate nor opens the menu")
+      // The Spotify click came later on the same D-Bus connection, so a second
+      // click from the earlier Enter would be in the log by now.
+      var firstClicks = test.eventLog().split("\n").filter(function (line) {
+        return line === "/org/foamy/One 1 clicked"
+      })
+      test.check(firstClicks.length === 1, "Enter sent exactly one click: " + firstClicks.length)
       status.setText("Active\nActive\nActive\nActive\n")
       break
     case 49:
