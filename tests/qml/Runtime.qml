@@ -521,32 +521,59 @@ ShellRoot {
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
       break
     case 42:
-      test.check(t.trayMenuOpen && t.submenuDepth === 0 && m.cursor.index === -1, "reopening starts unlit at the top")
-      m.closeRequested()
+      if (!test.settle(function () {
+        return t.trayMenuOpen && m.entries.length === 5
+      }, "the first app's menu opens again"))
+        break
+      m.moveRequested(0, 1)
+      m.moveRequested(0, 1)
+      m.moveRequested(1, 0)
       break
     case 43:
+      // Close only once the card has faded in: a card closed before its
+      // first frame is hidden at once and never fades.
+      if (!test.settle(function () {
+        return t.submenuDepth === 1 && m.entries.length === 2 && !!t.menuPopup.cardItem && t.menuPopup.cardItem.opacity >= 1
+      }, "a submenu is open in a shown card"))
+        break
+      // What the host's card runs on an outside click.
+      t.menuPopup.close()
+      test.check(!t.trayMenuOpen && t.submenuDepth === 1 && t.menuPopup.visible, "the host's close() closes the tray menu; the submenu stays during the fade")
+      break
+    case 44:
+      if (!test.settle(function () {
+        return !t.menuPopup.visible && t.submenuDepth === 0 && m.cursor.index === -1
+      }, "a closed menu resets when its fade ends"))
+        break
+      t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      break
+    case 45:
+      test.check(t.trayMenuOpen && t.submenuDepth === 0 && m.cursor.index === -1 && m.entries.length === 5, "reopening starts unlit at the top")
+      m.closeRequested()
+      break
+    case 46:
       test.check(!t.trayMenuOpen, "Esc at the top level closes the menu")
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
       break
-    case 44:
+    case 47:
       test.check(t.trayMenuOpen && t.activeTrayItem === t.trayItems[test.first], "the first app's menu is open again")
       // The app turns passive (or quits) while its menu is open.
       status.setText("Passive\nActive\n")
       break
-    case 45:
+    case 48:
       if (!test.settle(function () {
         return t.trayItems.length === 1 && !t.trayMenuOpen
       }, "a menu closes when its app's icon goes away"))
         break
       status.setText("Active\nActive\nActive\n")
       break
-    case 46:
+    case 49:
       test.settle(function () {
         test.spotify = test.appIndex(t, "spotify-client")
         return test.spotify >= 0 && !!t.trayAnchor(test.spotify)
       }, "a Spotify-like app hidden to the tray is shown")
       break
-    case 47:
+    case 50:
       // Its menu loads over D-Bus after the icon shows; a click before that
       // falls back to Activate.
       if (!test.settle(function () {
@@ -557,7 +584,7 @@ ShellRoot {
       // No Hyprland window offscreen, so the click goes to its "Show Spotify" entry.
       t.trayAnchor(test.spotify).primaryClick()
       break
-    case 48:
+    case 51:
       if (!test.settle(function () {
         return test.eventLog().indexOf("/org/foamy/Spotify 3 clicked") !== -1
       }, "left-click on Spotify triggers Show Spotify"))
@@ -571,7 +598,7 @@ ShellRoot {
       test.check(firstClicks.length === 1, "Enter sent exactly one click: " + firstClicks.length)
       status.setText("Active\nActive\nActive\nActive\n")
       break
-    case 49:
+    case 52:
       if (!test.settle(function () {
         test.plain = test.appIndex(t, "foamy-plain")
         return test.plain >= 0 && !!t.trayAnchor(test.plain)
@@ -585,7 +612,7 @@ ShellRoot {
       // order, so any call the right-click made arrives before this one.
       t.trayItems[test.plain].secondaryActivate()
       break
-    case 50:
+    case 53:
       if (!test.settle(function () {
         return test.eventLog().indexOf("/org/foamy/Plain - secondary-activate") !== -1
       }, "a middle-click on it reaches the app"))
