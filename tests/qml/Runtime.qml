@@ -439,7 +439,8 @@ ShellRoot {
     case 32:
       if (!test.settle(function () {
         m = t.trayMenu
-        return t.trayMenuOpen && !!m && m.entries.length === 5
+        // The card's window sizes the body a frame after it opens.
+        return t.trayMenuOpen && !!m && m.entries.length === 5 && m.flick.height > 0
       }, "menu opens with the app's DBusMenu entries"))
         break
       test.check(JSON.stringify(m.stops) === "[0,2,4]", "cursor skips the separator and the disabled entry")
@@ -697,8 +698,10 @@ ShellRoot {
       break
     case 58:
       test.settle(function () {
+        // The fixture polls each app on its own: wait until all three are
+        // back, or a later one joining moves Spotify to another index.
         test.spotify = test.appIndex(t, "spotify-client")
-        return test.spotify >= 0 && !!t.trayAnchor(test.spotify)
+        return t.trayItems.length === 3 && test.spotify >= 0 && !!t.trayAnchor(test.spotify)
       }, "a Spotify-like app hidden to the tray is shown")
       break
     case 59:
@@ -729,7 +732,7 @@ ShellRoot {
     case 61:
       if (!test.settle(function () {
         test.plain = test.appIndex(t, "foamy-plain")
-        return test.plain >= 0 && !!t.trayAnchor(test.plain)
+        return t.trayItems.length === 4 && test.plain >= 0 && !!t.trayAnchor(test.plain)
       }, "an app without a DBusMenu is shown"))
         break
       test.check(!t.trayItems[test.plain].hasMenu && !t.trayItems[test.plain].menu, "and Quickshell reports no menu for it")
