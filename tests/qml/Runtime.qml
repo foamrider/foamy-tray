@@ -68,6 +68,22 @@ ShellRoot {
       })(menuItem)
     return sources
   }
+  // The labels of the rows that draw a visible icon `name` (a FoamyIcon),
+  // in row order: the label is the Text beside the icon in its row.
+  function rowsWithIcon(menuItem, name) {
+    var labels = [];
+    (function walk(item) {
+        if (item.name === name && item.visible) {
+          var siblings = item.parent.children
+          for (var i = 0; i < siblings.length; i++)
+            if (siblings[i].text !== undefined && siblings[i].font !== undefined)
+              labels.push(siblings[i].text)
+        }
+        for (var j = 0; j < item.children.length; j++)
+          walk(item.children[j])
+      })(menuItem)
+    return labels
+  }
   function check(ok, message) {
     if (!ok) {
       finished = true
@@ -438,6 +454,8 @@ ShellRoot {
       var slot = test.slotFor("foamy.tray")
       test.check(slot.panelIndicatorItem === t.trayAnchor(test.first), "the bar reads openPanelIndicatorItem")
       test.markCenter = slot.panelIndicatorCenter
+      var parents = test.rowsWithIcon(m, "chevron-right")
+      test.check(JSON.stringify(parents) === JSON.stringify(["Stations"]), "only the entry with a submenu shows a chevron: " + JSON.stringify(parents))
       // A card that measures the bar wrongly caps every menu at about 120 px,
       // and then even this four-row menu scrolls.
       test.check(m.flick.contentHeight <= m.flick.height + 0.5 && !m.flick.interactive, "a short menu shows every row without scrolling: " + m.flick.contentHeight + " in " + m.flick.height + " px")
@@ -459,7 +477,8 @@ ShellRoot {
       }, "Right opens the submenu"))
         break
       test.check(m.cursor.index === 1, "a submenu opened from the keyboard lights its first entry")
-      test.check(m.entries[1].checkState === Qt.Checked && m.entries[0].buttonType === QsMenuButtonType.RadioButton, "radio entries keep their check state")
+      var checked = test.rowsWithIcon(m, "check")
+      test.check(JSON.stringify(checked) === JSON.stringify(["Radio B"]), "only the checked radio entry shows a check mark: " + JSON.stringify(checked))
       test.shot("submenu")
       break
     case 36:
