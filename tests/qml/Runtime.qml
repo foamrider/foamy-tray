@@ -312,7 +312,7 @@ ShellRoot {
       break
     case 6:
       if (!test.settle(function () {
-        return !t.visible && t.sectionExtent === 0
+        return !t.visible && t.sectionExtent === 0 && t.sectionShown === null
       }, "empty tray takes no space outside a drag"))
         break
       // Exercise the actual bar's geometry and drop-target code without persisting a move.
