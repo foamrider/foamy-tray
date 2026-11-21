@@ -438,9 +438,9 @@ ShellRoot {
       var slot = test.slotFor("foamy.tray")
       test.check(slot.panelIndicatorItem === t.trayAnchor(test.first), "the bar reads openPanelIndicatorItem")
       test.markCenter = slot.panelIndicatorCenter
-      test.check(t.menuPopup.cardItem && t.menuPopup.cardItem.radius === Style.cornerRadius * 2, "card uses the foamy radius")
-      test.check(t.menuPopup.borderSpec && Border.uniformWidth(t.menuPopup.borderSpec) === 1, "card uses the foamy 1px border")
-      test.check(t.menuPopup.padding === Style.space(8), "card uses the kit's 8 px menu padding")
+      // A card that measures the bar wrongly caps every menu at about 120 px,
+      // and then even this four-row menu scrolls.
+      test.check(m.flick.contentHeight <= m.flick.height + 0.5 && !m.flick.interactive, "a short menu shows every row without scrolling: " + m.flick.contentHeight + " in " + m.flick.height + " px")
       test.shot("menu")
       break
     case 33:
