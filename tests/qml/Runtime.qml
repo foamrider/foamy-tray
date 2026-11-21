@@ -103,7 +103,9 @@ ShellRoot {
     console.log("PASS: " + positions[orientation] + ": " + message)
     return true
   }
-  function configure(section, hasWidget, hasTray) {
+  // trayEntry: the tray's layout entry, e.g. { id: "foamy.tray", glyphs: {...} }
+  // for widget settings (default: the plain id).
+  function configure(section, hasWidget, hasTray, trayEntry) {
     var layout = {
       left: [],
       center: [],
@@ -111,7 +113,7 @@ ShellRoot {
       tray: []
     }
     if (hasTray !== false)
-      layout[section].push("foamy.tray")
+      layout[section].push(trayEntry || "foamy.tray")
     if (hasWidget)
       layout.tray = [
         {
@@ -144,6 +146,22 @@ ShellRoot {
       if (t.trayItems[i].id === id)
         return i
     return -1
+  }
+  // The visible glyphs (items with text and color) and images in a tray icon.
+  function iconParts(anchor) {
+    var parts = {
+      glyphs: [],
+      images: []
+    };
+    (function walk(item) {
+        if (item.visible && item.text !== undefined && item.color !== undefined && item.text !== "")
+          parts.glyphs.push(item)
+        if (item.visible && item.sourceSize !== undefined && item.fillMode !== undefined)
+          parts.images.push(item)
+        for (var i = 0; i < item.children.length; i++)
+          walk(item.children[i])
+      })(anchor)
+    return parts
   }
   // The first app's menu is open.
   function menuOnFirstApp(t) {
@@ -761,6 +779,44 @@ ShellRoot {
         return line.indexOf("/org/foamy/Plain ") === 0
       })
       test.check(JSON.stringify(plainLog) === JSON.stringify(["/org/foamy/Plain - activate", "/org/foamy/Plain - secondary-activate"]), "left-click activates, middle-click secondary-activates, right-click calls nothing: " + JSON.stringify(plainLog))
+      // The glyphs setting from the host's layout entry, as in shell.json.
+      test.configure("right", true, true, {
+        id: "foamy.tray",
+        glyphs: {
+          "foamy-test": "\u{f1bc}"
+        }
+      })
+      break
+    case 64:
+      if (!test.settle(function () {
+        var parts = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test")))
+        return parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{f1bc}"
+      }, "the glyphs setting replaces the app's icon"))
+        break
+      var parts = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test")))
+      test.check(parts.glyphs.every(function (g) {
+        return Qt.colorEqual(g.color, t.foreground)
+      }) && parts.images.length === 0, "the glyph takes the bar's foreground and hides the icon: " + parts.glyphs.length + " glyphs, " + parts.images.length + " images")
+      test.clickIcon(test.appIndex(t, "foamy-test"), Qt.LeftButton)
+      break
+    case 65:
+      if (!test.settle(function () {
+        return test.eventLog().indexOf("/org/foamy/One - activate") !== -1
+      }, "left-click on an app with a glyph still activates it"))
+        break
+      test.check(!t.trayMenuOpen, "a glyph changes only the icon, not the click")
+      test.configure("right", true, true, {
+        id: "foamy.tray",
+        glyphs: ["x"]
+      })
+      break
+    case 66:
+      if (!test.settle(function () {
+        var parts = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test")))
+        return parts.glyphs.length === 0 && parts.images.length === 1
+      }, "a malformed glyphs setting keeps the app's icon"))
+        break
+      test.configure("right", true)
       test.finish()
       break
     }
