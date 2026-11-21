@@ -145,6 +145,11 @@ ShellRoot {
         return i
     return -1
   }
+  // The first app's menu is open.
+  function menuOnFirstApp(t) {
+    var index = appIndex(t, "foamy-test")
+    return t.trayMenuOpen && index >= 0 && t.activeTrayItem === t.trayItems[index]
+  }
   function inside(item, ancestor) {
     for (var p = item; p; p = p.parent)
       if (p === ancestor)
@@ -662,23 +667,41 @@ ShellRoot {
       break
     case 54:
       test.check(t.trayMenuOpen && t.activeTrayItem === t.trayItems[test.first], "the first app's menu is open again")
-      // The app turns passive (or quits) while its menu is open.
-      status.setText("Passive\nActive\n")
+      // Another app joins while the menu is open.
+      status.setText("Active\nActive\nActive\n")
       break
     case 55:
+      if (!test.settle(function () {
+        return t.trayItems.length === 3
+      }, "a third app joins the tray"))
+        break
+      test.check(test.menuOnFirstApp(t), "another app joining keeps the menu open")
+      // Another app leaves.
+      status.setText("Active\nPassive\nActive\n")
+      break
+    case 56:
+      if (!test.settle(function () {
+        return t.trayItems.length === 2
+      }, "an app leaves the tray"))
+        break
+      test.check(test.menuOnFirstApp(t), "another app leaving keeps the menu open")
+      // The app turns passive (or quits) while its menu is open.
+      status.setText("Passive\nPassive\nActive\n")
+      break
+    case 57:
       if (!test.settle(function () {
         return t.trayItems.length === 1 && !t.trayMenuOpen
       }, "a menu closes when its app's icon goes away"))
         break
       status.setText("Active\nActive\nActive\n")
       break
-    case 56:
+    case 58:
       test.settle(function () {
         test.spotify = test.appIndex(t, "spotify-client")
         return test.spotify >= 0 && !!t.trayAnchor(test.spotify)
       }, "a Spotify-like app hidden to the tray is shown")
       break
-    case 57:
+    case 59:
       // Its menu loads over D-Bus after the icon shows; a click before that
       // falls back to Activate.
       if (!test.settle(function () {
@@ -689,7 +712,7 @@ ShellRoot {
       // No Hyprland window offscreen, so the click goes to its "Show Spotify" entry.
       t.trayAnchor(test.spotify).primaryClick()
       break
-    case 58:
+    case 60:
       if (!test.settle(function () {
         return test.eventLog().indexOf("/org/foamy/Spotify 3 clicked") !== -1
       }, "left-click on Spotify triggers Show Spotify"))
@@ -703,7 +726,7 @@ ShellRoot {
       test.check(firstClicks.length === 1, "Enter sent exactly one click: " + firstClicks.length)
       status.setText("Active\nActive\nActive\nActive\n")
       break
-    case 59:
+    case 61:
       if (!test.settle(function () {
         test.plain = test.appIndex(t, "foamy-plain")
         return test.plain >= 0 && !!t.trayAnchor(test.plain)
@@ -713,7 +736,7 @@ ShellRoot {
       var plainIcon = t.trayAnchor(test.plain)
       ev.mouseMove(plainIcon, plainIcon.width / 2, plainIcon.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       break
-    case 60:
+    case 62:
       // The host shows a tooltip only while the icon reports the hover.
       if (!test.settle(function () {
         return bar.tooltipShown && bar.tooltipTarget === t.trayAnchor(test.plain) && bar.tooltipText === "Plain app"
@@ -724,7 +747,7 @@ ShellRoot {
       test.clickIcon(test.plain, Qt.LeftButton)
       test.clickIcon(test.plain, Qt.MiddleButton)
       break
-    case 61:
+    case 63:
       // D-Bus keeps one connection's calls in order: once the middle-click's
       // call is in, any call of the clicks before it is too.
       if (!test.settle(function () {
