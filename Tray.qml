@@ -18,11 +18,13 @@ BarWidget {
   property var activeTrayItem: null
   property var activeTrayAnchor: null
   // The 4.5 bar puts its open-panel mark under this item: the icon whose
-  // menu is open, not the middle of the whole tray. The bar places the mark
-  // only when this item changes, not when the item moves later, so
-  // reanchorAfterLayout sets markReleased for a moment to name it again.
+  // menu is open, not the middle of the whole tray. It stays named while a
+  // closed menu's card fades out, as the bar fades the mark out with it.
+  // The bar places the mark only when this item changes, not when the item
+  // moves later, so reanchorAfterLayout sets markReleased for a moment to
+  // name it again.
   property bool markReleased: false
-  readonly property Item openPanelIndicatorItem: trayMenuOpen && !markReleased ? activeTrayAnchor : null
+  readonly property Item openPanelIndicatorItem: (trayMenuOpen || trayMenuPopup.visible) && !markReleased ? activeTrayAnchor : null
   // The open menu's card and its body (TrayMenu, built on first open).
   readonly property alias menuPopup: trayMenuPopup
   readonly property Item trayMenu: trayMenuPopup.bodyItem

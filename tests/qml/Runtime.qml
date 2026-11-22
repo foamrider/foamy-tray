@@ -924,6 +924,19 @@ ShellRoot {
         return "the card and the bar's mark follow the icon when a widget in the tray grows: tray moved " + (test.trayStart() - test.trayStartBefore) + " px, card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
       }))
         break
+      // The menu closes with two icons in the tray. The bar fades its mark
+      // out as the card fades: the next frames still draw it.
+      var markSlot = test.slotFor("foamy.tray")
+      var markWidth = markSlot.panelIndicatorExtent
+      t.menuPopup.close()
+      test.check(!t.trayMenuOpen && t.menuPopup.visible && test.markOffset(t) <= 1 && markSlot.panelIndicatorExtent === markWidth, "the bar's mark fades out under the icon: " + test.markOffset(t) + " px off, " + markSlot.panelIndicatorExtent + " of " + markWidth + " px wide")
+      break
+    case 93:
+      if (!test.settle(function () {
+        return !t.menuPopup.visible
+      }, "the closed card fades out"))
+        break
+      t.openTrayMenu(t.trayItems[test.appIndex(t, "foamy-test")], t.trayAnchor(test.appIndex(t, "foamy-test")))
       test.widget().grown = 0
       test.hosted().grown = 0
       // The app turns passive (or quits) while its menu is open.
