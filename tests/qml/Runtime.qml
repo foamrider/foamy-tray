@@ -41,23 +41,32 @@ ShellRoot {
   // Stages run back to back. A stage whose check needs an asynchronous
   // result (the fixture's status poll, a D-Bus round trip, the bar's
   // relayout) gates on it with settle(): when the condition is not true yet,
-  // the stage runs again once it is, or fails after `settleMs`.
+  // the stage runs again once it is, or fails after `settleMs`. The checks
+  // the stage made before it waited run again then, so they are not counted
+  // twice. `message` may be a function, so that a failure gives what was
+  // measured when the wait ended.
   readonly property int settleMs: 15000
   property bool waiting: false
+  // `checks` when the current stage began.
+  property int stageChecks: 0
   FoamyWait {
     id: wait
   }
   function settle(condition, message) {
+    var text = function () {
+      return typeof message === "function" ? message() : message
+    }
     if (condition())
-      return check(true, message)
+      return check(true, text())
     stage--
+    checks = stageChecks
     waiting = true
     wait.waitFor(condition, settleMs, function (ok) {
       waiting = false
       if (ok)
         driver.restart()
       else
-        check(false, message + " (not true after " + settleMs + " ms)")
+        check(false, text() + " (not true after " + settleMs + " ms)")
     })
     return false
   }
@@ -381,6 +390,7 @@ ShellRoot {
   function runStage() {
     var t = test.tray()
     var m = t ? t.trayMenu : null
+    test.stageChecks = test.checks
     switch (test.stage++) {
     case 0:
       test.check(!!t, "real host loads the tray")
@@ -830,7 +840,9 @@ ShellRoot {
       test.check(t.trayMenuOpen && t.activeTrayItem === t.trayItems[test.first], "the first app's menu is open again")
       if (!test.settle(function () {
         return test.centredOnFirstApp(t)
-      }, "the card and the bar's mark open centred on the icon: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+      }, function () {
+        return "the card and the bar's mark open centred on the icon: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
         break
       // Another app joins while the menu is open.
       status.setText("Active\nActive\nActive\n")
@@ -843,7 +855,9 @@ ShellRoot {
       test.check(test.menuOnFirstApp(t), "another app joining keeps the menu open")
       if (!test.settle(function () {
         return test.centredOnFirstApp(t)
-      }, "the card and the bar's mark move with the icon when another app joins: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+      }, function () {
+        return "the card and the bar's mark move with the icon when another app joins: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
         break
       // Another app leaves.
       status.setText("Active\nPassive\nActive\n")
@@ -856,7 +870,9 @@ ShellRoot {
       test.check(test.menuOnFirstApp(t), "another app leaving keeps the menu open")
       if (!test.settle(function () {
         return test.centredOnFirstApp(t)
-      }, "the card and the bar's mark move with the icon when another app leaves: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+      }, function () {
+        return "the card and the bar's mark move with the icon when another app leaves: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
         break
       // The app turns passive (or quits) while its menu is open.
       status.setText("Passive\nPassive\nActive\n")
