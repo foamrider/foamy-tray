@@ -164,10 +164,41 @@ ShellRoot {
       })(anchor)
     return parts
   }
-  // The first app's menu is open.
+  // The first app's menu is open, with the card and the bar's open-panel
+  // mark on its icon.
   function menuOnFirstApp(t) {
     var index = appIndex(t, "foamy-test")
-    return t.trayMenuOpen && index >= 0 && t.activeTrayItem === t.trayItems[index]
+    var anchor = index >= 0 ? t.trayAnchor(index) : null
+    return t.trayMenuOpen && !!anchor && t.activeTrayItem === t.trayItems[index] && t.menuPopup.anchorItem === anchor && t.openPanelIndicatorItem === anchor && slotFor("foamy.tray").panelIndicatorItem === anchor
+  }
+  // How far the open card's middle is from the middle of the first app's
+  // icon, in the bar window's pixels. Meaningful only where the screen edge
+  // does not push the card aside.
+  function cardOffset(t) {
+    var anchor = t.trayAnchor(appIndex(t, "foamy-test"))
+    if (!anchor)
+      return Infinity
+    var iconMiddle = anchor.mapToItem(null, anchor.width / 2, 0).x
+    return Math.abs(t.menuPopup.anchor.rect.x + t.menuPopup.implicitWidth / 2 - iconMiddle)
+  }
+  // How far the middle of the open-panel mark the bar draws is from the
+  // middle of the first app's icon.
+  function markOffset(t) {
+    var anchor = t.trayAnchor(appIndex(t, "foamy-test"))
+    var mark = null
+    function walk(item) {
+      if (item.z === 50 && item.radius !== undefined && item.visible && Qt.colorEqual(item.color, Commons.Color.accent))
+        mark = item
+      for (var i = 0; i < item.children.length; i++)
+        walk(item.children[i])
+    }
+    walk(slotFor("foamy.tray"))
+    if (!anchor || !mark)
+      return Infinity
+    return Math.abs(mark.mapToItem(null, mark.width / 2, 0).x - anchor.mapToItem(null, anchor.width / 2, 0).x)
+  }
+  function centredOnFirstApp(t) {
+    return cardOffset(t) <= 1 && markOffset(t) <= 1
   }
   function inside(item, ancestor) {
     for (var p = item; p; p = p.parent)
@@ -711,10 +742,44 @@ ShellRoot {
       break
     case 53:
       test.check(!t.trayMenuOpen, "Esc at the top level closes the menu")
+      // Omarchy's default place: first in the right section, with widgets
+      // after it. The tray grows and shrinks at its left edge there, so an
+      // app joining or leaving moves the other icons, and the screen edge
+      // does not hold the card in place.
+      bar.barConfig = {
+        position: "top",
+        background: "opaque",
+        layout: {
+          left: [],
+          center: [],
+          right: ["foamy.tray",
+            {
+              id: "test.widget",
+              label: "Right of the tray",
+              extent: 200
+            }
+          ],
+          tray: []
+        }
+      }
+      test.stage = 90
+      break
+    case 90:
+      if (!test.settle(function () {
+        // A card reopened during its fade keeps its old place.
+        var neighbour = test.widget()
+        return !t.menuPopup.visible && !!neighbour && neighbour.width === 200 && neighbour.mapToItem(null, 0, 0).x >= t.mapToItem(null, t.width, 0).x
+      }, "the tray moves in front of another widget"))
+        break
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      test.stage = 54
       break
     case 54:
       test.check(t.trayMenuOpen && t.activeTrayItem === t.trayItems[test.first], "the first app's menu is open again")
+      if (!test.settle(function () {
+        return test.centredOnFirstApp(t)
+      }, "the card and the bar's mark open centred on the icon: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+        break
       // Another app joins while the menu is open.
       status.setText("Active\nActive\nActive\n")
       break
@@ -724,6 +789,10 @@ ShellRoot {
       }, "a third app joins the tray"))
         break
       test.check(test.menuOnFirstApp(t), "another app joining keeps the menu open")
+      if (!test.settle(function () {
+        return test.centredOnFirstApp(t)
+      }, "the card and the bar's mark move with the icon when another app joins: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+        break
       // Another app leaves.
       status.setText("Active\nPassive\nActive\n")
       break
@@ -733,6 +802,10 @@ ShellRoot {
       }, "an app leaves the tray"))
         break
       test.check(test.menuOnFirstApp(t), "another app leaving keeps the menu open")
+      if (!test.settle(function () {
+        return test.centredOnFirstApp(t)
+      }, "the card and the bar's mark move with the icon when another app leaves: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+        break
       // The app turns passive (or quits) while its menu is open.
       status.setText("Passive\nPassive\nActive\n")
       break
@@ -741,6 +814,7 @@ ShellRoot {
         return t.trayItems.length === 1 && !t.trayMenuOpen
       }, "a menu closes when its app's icon goes away"))
         break
+      test.configure("right", true)
       status.setText("Active\nActive\nActive\n")
       break
     case 58:
