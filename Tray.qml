@@ -283,8 +283,6 @@ BarWidget {
       if (root.trayItems[index] !== root.activeTrayItem)
         return
       root.activeTrayAnchor = item
-      if (root.trayMenuOpen)
-        reanchorAfterLayout.restart()
     }
     TrayItem {
       required property int index
@@ -293,10 +291,28 @@ BarWidget {
     }
   }
 
-  // An app joining or leaving resizes the tray, and the bar moves the icons
-  // in its layout pass of the next frame: on the first frame the open menu's
-  // icon is still at its old place. Anchor the card and the bar's mark again
-  // on the second.
+  // The open menu's icon and each item it lies in, as "x y" pairs. The card
+  // and the bar's mark take their place from the icon only when they are
+  // anchored, but the icon moves when an app or a widget in the tray's
+  // section comes, goes or resizes, and with the tray when a widget beside
+  // it does. Reading x and y up the parent chain makes this change with
+  // every such move, also one inside the tray that leaves the icon where it
+  // was on the screen: the bar draws the mark in the tray's own slot.
+  readonly property string activeTrayAnchorPlace: {
+    var place = []
+    var item = activeTrayAnchor
+    while (item) {
+      place.push(item.x, item.y)
+      item = item.parent
+    }
+    return place.join(" ")
+  }
+  onActiveTrayAnchorPlaceChanged: if (trayMenuOpen)
+    reanchorAfterLayout.restart()
+
+  // The bar's layout pass of the next frame can move the icon again (the
+  // tray's slot after its icons), so anchor the card and the bar's mark
+  // again on the second frame after the last move.
   FrameAnimation {
     id: reanchorAfterLayout
     onTriggered: {

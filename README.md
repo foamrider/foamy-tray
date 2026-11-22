@@ -99,7 +99,9 @@ apps on the harness's private D-Bus session provide tray items and
 menus (two have none), so the desktop's own tray is never seen or touched, and no host script
 runs. It checks the 4.5 tray-section hooks in all four bar positions, the
 mouse buttons and hover on an icon, the `glyphs` setting, the menu's
-keyboard model, mouse clicks on its rows, a menu that stays open while other apps come and go,
+keyboard model, mouse clicks on its rows, a menu that stays open, with its
+card and the bar's mark on its icon, while other apps come and go and
+widgets beside or in the tray resize,
 long menus that keep the cursor in view and reopen at the top, and app
 data the tray must bound: an oversized tooltip, a multi-line menu label,
 a label with markup, menu icons that name FIFOs (by path and through the

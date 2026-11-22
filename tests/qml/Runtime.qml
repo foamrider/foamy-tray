@@ -31,6 +31,8 @@ ShellRoot {
   property var savedProbe: null
   property var savedTray: null
   property real markCenter: 0
+  // trayStart() before a widget grows.
+  property real trayStartBefore: 0
   property int first: 0
   property int second: 1
   property int spotify: -1
@@ -163,6 +165,14 @@ ShellRoot {
   function widget() {
     return bar.moduleWidgets("test.widget")[0]
   }
+  // The widget in the tray's own section while the menus' layout is set.
+  function hosted() {
+    return bar.moduleWidgets("test.hosted")[0]
+  }
+  // Where the tray's slot starts in the bar window.
+  function trayStart() {
+    return slotFor("foamy.tray").mapToItem(null, 0, 0).x
+  }
   function slotFor(id) {
     for (var i = 0; i < bar.moduleSlots.length; i++)
       if (bar.moduleSlots[i].activeItem && bar.moduleSlots[i].activeItem.moduleName === id)
@@ -280,8 +290,11 @@ ShellRoot {
     id: widgetComponent
     BarWidget {
       id: probe
-      implicitWidth: vertical ? barSize : setting("extent", 120)
-      implicitHeight: vertical ? setting("extent", 120) : barSize
+      // Pixels added to the extent, as a widget whose content changes
+      // grows.
+      property real grown: 0
+      implicitWidth: vertical ? barSize : setting("extent", 120) + grown
+      implicitHeight: vertical ? setting("extent", 120) + grown : barSize
       property bool opened: false
       function open() {
         opened = true
@@ -324,6 +337,9 @@ ShellRoot {
           component: trayComponent
         },
         "test.widget": {
+          component: widgetComponent
+        },
+        "test.hosted": {
           component: widgetComponent
         }
       })
@@ -808,7 +824,8 @@ ShellRoot {
       // Omarchy's default place: first in the right section, with widgets
       // after it. The tray grows and shrinks at its left edge there, so an
       // app joining or leaving moves the other icons, and the screen edge
-      // does not hold the card in place.
+      // does not hold the card in place. A widget in the tray's own section
+      // sits before the icons.
       bar.barConfig = {
         position: "top",
         background: "opaque",
@@ -822,7 +839,13 @@ ShellRoot {
               extent: 200
             }
           ],
-          tray: []
+          tray: [
+            {
+              id: "test.hosted",
+              label: "In the tray",
+              extent: 40
+            }
+          ]
         }
       }
       test.stage = 90
@@ -831,7 +854,7 @@ ShellRoot {
       if (!test.settle(function () {
         // A card reopened during its fade keeps its old place.
         var neighbour = test.widget()
-        return !t.menuPopup.visible && !!neighbour && neighbour.width === 200 && neighbour.mapToItem(null, 0, 0).x >= t.mapToItem(null, t.width, 0).x
+        return !t.menuPopup.visible && !!neighbour && neighbour.width === 200 && neighbour.mapToItem(null, 0, 0).x >= t.mapToItem(null, t.width, 0).x && !!test.hosted() && test.hosted().width === 40
       }, "the tray moves in front of another widget"))
         break
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
@@ -875,8 +898,37 @@ ShellRoot {
         return "the card and the bar's mark move with the icon when another app leaves: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
       }))
         break
+      // The widget beside the tray grows, as its content changes: the bar
+      // moves the whole tray to the left.
+      test.trayStartBefore = test.trayStart()
+      test.widget().grown = 40
+      test.stage = 91
+      break
+    case 91:
+      if (!test.settle(function () {
+        return Math.abs(test.trayStart() - test.trayStartBefore + 40) < 1 && test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark follow the icon when a widget beside the tray grows: tray moved " + (test.trayStart() - test.trayStartBefore) + " px, card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      // The widget in the tray's section grows: the tray grows to the left
+      // and its icons move right inside it, so the icon stays on the screen
+      // but moves in the tray's slot, where the bar draws the mark.
+      test.trayStartBefore = test.trayStart()
+      test.hosted().grown = 30
+      break
+    case 92:
+      if (!test.settle(function () {
+        return Math.abs(test.trayStart() - test.trayStartBefore + 30) < 1 && test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark follow the icon when a widget in the tray grows: tray moved " + (test.trayStart() - test.trayStartBefore) + " px, card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      test.widget().grown = 0
+      test.hosted().grown = 0
       // The app turns passive (or quits) while its menu is open.
       status.setText("Passive\nPassive\nActive\n")
+      test.stage = 57
       break
     case 57:
       if (!test.settle(function () {
