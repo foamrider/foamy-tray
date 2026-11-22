@@ -18,8 +18,11 @@ BarWidget {
   property var activeTrayItem: null
   property var activeTrayAnchor: null
   // The 4.5 bar puts its open-panel mark under this item: the icon whose
-  // menu is open, not the middle of the whole tray.
-  readonly property Item openPanelIndicatorItem: trayMenuOpen ? activeTrayAnchor : null
+  // menu is open, not the middle of the whole tray. The bar places the mark
+  // only when this item changes, not when the item moves later, so
+  // reanchorAfterLayout sets markReleased for a moment to name it again.
+  property bool markReleased: false
+  readonly property Item openPanelIndicatorItem: trayMenuOpen && !markReleased ? activeTrayAnchor : null
   // The open menu's card and its body (TrayMenu, built on first open).
   readonly property alias menuPopup: trayMenuPopup
   readonly property Item trayMenu: trayMenuPopup.bodyItem
@@ -158,10 +161,13 @@ BarWidget {
     trayMenuOpen = true
     // An open card moving to another icon needs a new anchor rect.
     if (switching)
-      Qt.callLater(function () {
-        trayMenuPopup.anchor.updateAnchor()
-      })
+      Qt.callLater(reanchorTrayMenu)
     focusTrayMenu()
+  }
+
+  // The card computes its place from its icon only when it is anchored.
+  function reanchorTrayMenu() {
+    trayMenuPopup.anchor.updateAnchor()
   }
 
   // Keys reach the menu once the focus grab hands the card keyboard focus.
@@ -274,13 +280,34 @@ BarWidget {
     // Repeater replaces every icon, and the old icon the menu was anchored
     // to is gone. Anchor the menu to its app's new icon.
     onItemAdded: function (index, item) {
-      if (root.trayItems[index] === root.activeTrayItem)
-        root.activeTrayAnchor = item
+      if (root.trayItems[index] !== root.activeTrayItem)
+        return
+      root.activeTrayAnchor = item
+      if (root.trayMenuOpen)
+        reanchorAfterLayout.restart()
     }
     TrayItem {
       required property int index
       x: root.vertical ? (root.barSize - width) / 2 : index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0)
       y: root.vertical ? index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0) : (root.barSize - height) / 2
+    }
+  }
+
+  // An app joining or leaving resizes the tray, and the bar moves the icons
+  // in its layout pass of the next frame: on the first frame the open menu's
+  // icon is still at its old place. Anchor the card and the bar's mark again
+  // on the second.
+  FrameAnimation {
+    id: reanchorAfterLayout
+    onTriggered: {
+      if (currentFrame < 2)
+        return
+      stop()
+      if (!root.trayMenuOpen)
+        return
+      root.reanchorTrayMenu()
+      root.markReleased = true
+      root.markReleased = false
     }
   }
 
