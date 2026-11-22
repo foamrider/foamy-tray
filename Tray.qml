@@ -440,7 +440,10 @@ BarWidget {
       visible: !trayItemRoot.useReplacementGlyph
       width: Style.space(12)
       height: Style.space(12)
-      icon: trayItemRoot.connectionIcon
+      // A hidden Image still loads its source, and opening a file the app
+      // names can stall the shell. An app drawn as a glyph never shows its
+      // icon, so it gets none.
+      icon: trayItemRoot.useReplacementGlyph ? "" : trayItemRoot.connectionIcon
       attention: trayItemRoot.connectionIcon !== String(trayItemRoot.modelData.icon || "")
       // WARP ships white PNGs without a symbolic icon name.
       monochrome: TrayModel.monochrome(trayItemRoot.modelData)

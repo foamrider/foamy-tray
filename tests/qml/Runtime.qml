@@ -13,14 +13,15 @@ import "plugin/TrayModel.js" as TrayModel
 import "plugin/kit/FoamyText.js" as FoamyText
 
 // Offscreen integration test, run by tests/runtime.py: the host's real
-// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and four synthetic apps on a
+// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and five synthetic apps on a
 // private D-Bus session supply tray items and DBusMenus. Covers the
 // tray-section hooks (sectionHost, sectionEdge, sectionShown, tray layout,
 // drag drop target), passive items, the open-panel mark, real mouse
 // buttons and hover on the icons, the glyphs setting, and the menu's
 // keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
 // activation and reset on close, real mouse clicks on a submenu row and an
-// entry, and an app without a DBusMenu.
+// entry, an app without a DBusMenu, and an app drawn as a glyph whose icon
+// names a FIFO.
 ShellRoot {
   id: test
   property int checks: 0
@@ -1003,6 +1004,20 @@ ShellRoot {
         break
       Commons.Color.shellValues = {}
       test.configure("right", true)
+      // A Steam-like app joins: the tray draws it as a glyph, and its icon
+      // names a FIFO.
+      status.setText("Active\nActive\nActive\nActive\nActive\n")
+      break
+    case 67:
+      if (!test.settle(function () {
+        var anchor = t.trayAnchor(test.appIndex(t, "steam"))
+        var parts = anchor ? test.iconParts(anchor) : null
+        return !!parts && parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{f1b6}"
+      }, "a Steam-like app is drawn as a glyph"))
+        break
+      // An Image loads its source as the icon is made, and the fixture logs
+      // an open of the file before the shell can go on.
+      test.check(test.eventLog().indexOf("/org/foamy/Steam - icon opened") === -1, "an app drawn as a glyph does not open the icon file it names")
       test.finish()
       break
     }
