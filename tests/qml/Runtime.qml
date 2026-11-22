@@ -19,7 +19,8 @@ import "plugin/kit/FoamyText.js" as FoamyText
 // drag drop target), passive items, the open-panel mark, real mouse
 // buttons and hover on the icons, the glyphs setting, and the menu's
 // keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
-// activation and reset on close, and an app without a DBusMenu.
+// activation and reset on close, real mouse clicks on a submenu row and an
+// entry, and an app without a DBusMenu.
 ShellRoot {
   id: test
   property int checks: 0
@@ -92,6 +93,23 @@ ShellRoot {
   function clickIcon(index, button) {
     var anchor = tray().trayAnchor(index)
     ev.mouseClick(anchor, anchor.width / 2, anchor.height / 2, button, Qt.NoModifier, -1)
+  }
+  // The visible menu row labelled `label`, or null.
+  function menuRow(menuItem, label) {
+    var found = null
+    function walk(item) {
+      if (item.modelData !== undefined && item.stop !== undefined && item.label === label && item.visible)
+        found = item
+      for (var i = 0; i < item.children.length; i++)
+        walk(item.children[i])
+    }
+    walk(menuItem.flick.contentItem)
+    return found
+  }
+  // A real left click in the middle of a menu row, delivered to whatever the
+  // card's window has at that point.
+  function clickRow(row) {
+    ev.mouseClick(row, row.width / 2, row.height / 2, Qt.LeftButton, Qt.NoModifier, -1)
   }
   function check(ok, message) {
     if (!ok) {
@@ -708,6 +726,40 @@ ShellRoot {
       }, "Enter sends the entry's click to the app"))
         break
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      test.stage = 70
+      break
+    case 70:
+      // The tray ignores row clicks for a beat after a level change.
+      if (!test.settle(function () {
+        return t.trayMenuOpen && m.entries.length === 5 && m.flick.height > 0 && !t.menuLevelSettling && !!test.menuRow(m, "Stations")
+      }, "the first app's menu opens for the pointer"))
+        break
+      test.clickRow(test.menuRow(m, "Stations"))
+      break
+    case 71:
+      if (!test.settle(function () {
+        return t.submenuDepth === 1 && m.entries.length === 2
+      }, "a click on a submenu row opens it"))
+        break
+      m.closeRequested()
+      break
+    case 72:
+      if (!test.settle(function () {
+        return t.submenuDepth === 0 && m.entries.length === 5 && !t.menuLevelSettling && !!test.menuRow(m, "Quit")
+      }, "the root level is back for the pointer"))
+        break
+      test.clickRow(test.menuRow(m, "Quit"))
+      break
+    case 73:
+      test.check(!t.trayMenuOpen, "a click on an entry closes the menu")
+      break
+    case 74:
+      if (!test.settle(function () {
+        return test.eventLog().indexOf("/org/foamy/One 5 clicked") !== -1
+      }, "a click on an entry sends its click to the app"))
+        break
+      t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      test.stage = 49
       break
     case 49:
       if (!test.settle(function () {
