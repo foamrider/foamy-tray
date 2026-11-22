@@ -147,18 +147,20 @@ function tooltipText(item) {
   return String(item.tooltipTitle || item.title || item.id || "")
 }
 
-// A menu entry's icon as an Image source, or "" for no icon. The entry's
-// icon comes from the app (DBusMenu icon-name, icon-data) and the menu
-// loads it on the shell's UI thread as the menu opens. Quickshell hands it
-// over as "image://icon/<name>[?path=<dirs>]" or an in-memory
-// "image://qsimage/…" (icon-data). For a name, its icon provider opens an
-// absolute path as a file, and when the theme has no such icon it opens
-// <dir>/<name> from the app's IconThemePath. A FIFO there with no writer
-// blocks that open and so the whole shell. Keep in-memory images and plain
-// names that `hasThemeIcon(name)` finds in the icon theme (Quickshell's,
-// which only looks in the theme directories, the user's and the system's).
-// The app's ?path= fallback goes; a name the theme lacks would draw the
-// provider's "missing" tile, so it gets no icon either.
+// An app's icon as an Image source, or "" for no icon: its tray icon on
+// the bar (IconName, IconPixmap) or a menu entry's icon (DBusMenu
+// icon-name, icon-data). Both come from the app, and the shell loads them
+// on its UI thread. Quickshell hands them over as
+// "image://icon/<name>[?path=<dirs>]", or as "image://qspixmap/…"
+// (IconPixmap) and "image://qsimage/…" (icon-data) for images it holds in
+// memory. For a name, its icon provider opens an absolute path as a file,
+// and when the theme has no such icon it opens <dir>/<name> from the app's
+// IconThemePath. A FIFO there with no writer blocks that open and so the
+// whole shell. Keep in-memory images and plain names that
+// `hasThemeIcon(name)` finds in the icon theme (Quickshell's, which only
+// looks in the theme directories, the user's and the system's). The app's
+// ?path= fallback goes; a name the theme lacks would draw the provider's
+// "missing" tile, so it gets no icon either.
 var THEME_ICON_NAME = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,254}$/
 
 function menuIcon(source, hasThemeIcon) {

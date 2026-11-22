@@ -32,9 +32,15 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   the tray, uses its **Show Spotify** menu entry. These apps are recognised by their tray item id or title (never
   by the tooltip, which apps change freely); every other app keeps its own
   icon and click behaviour.
-- Symbolic icons and WARP's monochrome icons follow the bar foreground in
-  light and dark themes. WARP keeps its connection-state shapes and shows a
-  separate notification dot in the theme's urgent colour.
+- Symbolic icons follow the bar foreground in light and dark themes.
+- Tray icons, like menu entry icons, are the app's in-memory images or icon
+  names from your icon themes. An app that names its icon by a file path,
+  or only in its own icon directory, gets an empty slot that still takes
+  clicks: opening a file the app chose could stall the shell. Quickshell
+  itself still opens such files for an app that sets an overlay icon. WARP
+  names its icons by path: its slot shows only a dot in the theme's urgent
+  colour while WARP has a notification. The `glyphs` setting can draw a
+  glyph in such a slot.
 
 ### Menus
 
@@ -94,9 +100,9 @@ omarchy plugin validate .
 `tests/runtime.py` loads the host's real bar from the installed Omarchy 4.5
 shell (`/usr/share/omarchy/shell`; set `FOAMY_HOST_45` to use another tree)
 offscreen, in temporary HOME and XDG directories, with the bar's window
-swapped for an offscreen one. Five synthetic
+swapped for an offscreen one. Seven synthetic
 apps on the harness's private D-Bus session provide tray items and
-menus (one has none), so the desktop's own tray is never seen or touched, and no host script
+menus (three have none), so the desktop's own tray is never seen or touched, and no host script
 runs. It checks the 4.5 tray-section hooks in all four bar positions, the
 mouse buttons and hover on an icon, the `glyphs` setting, the menu's
 keyboard model, mouse clicks on its rows, a menu that stays open, with its
@@ -105,8 +111,9 @@ widgets beside or in the tray resize, a menu opened on another icon while
 the closed card still fades out,
 long menus that keep the cursor in view and reopen at the top, and app
 data the tray must bound: an oversized tooltip, a multi-line menu label,
-a label with markup, menu icons that name FIFOs (by path and through the
-app's icon directory), the icon file of an app drawn as a glyph (a FIFO,
+a label with markup, menu and tray icons that name FIFOs (by path and
+through the app's icon directory) while in-memory tray icons are still
+drawn, the icon file of an app drawn as a glyph (a FIFO,
 never opened), an app whose icon goes away while its menu is
 open, and right-click on an app without a menu. `--shots DIR` saves screenshots.
 

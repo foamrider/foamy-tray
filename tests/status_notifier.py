@@ -1,4 +1,4 @@
-"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, one without.
+"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, three without.
 
 Runs only on the private bus that tests/runtime.py gets from the foamy-kit
 harness; it refuses to start on any other bus.
@@ -8,10 +8,12 @@ harness; it refuses to start on any other bus.
 Line 1 of the status file is the first app's status (Passive/Active/
 NeedsAttention), line 2 the second app's, line 3 a Spotify-like app's that
 hides to the tray, line 4 an app without a DBusMenu, line 5 a Steam-like app
-that the tray draws as a glyph (Passive when missing).
+that the tray draws as a glyph, line 6 an app whose tray icon names a file by
+its path, line 7 an app whose tray icon is a file in its own icon directory
+(Passive when missing).
 Menu clicks are appended to the events file as "<item path> <menu id> <event>",
-item method calls as "<item path> - <method>", and an open of the Steam-like
-app's icon file as "<item path> - icon opened".
+item method calls as "<item path> - <method>", and an open of the icon file of
+the Steam-like app or of the last two apps as "<item path> - icon opened".
 """
 
 import os
@@ -42,24 +44,29 @@ FIFOS.mkdir(exist_ok=True)
 for fifo in ("fifo.png", "foamy-fifo"):
     if not (FIFOS / fifo).exists():
         os.mkfifo(FIFOS / fifo)
-# The Steam-like app names its icon by the path of a FIFO. The tray draws
-# that app as a glyph, so the shell must not open the file at all. An open
-# is logged, and the FIFO is replaced by an empty file before the opener
-# can go on, so a shell that opens it, now or later, is not held by it.
+# Icon files the shell must not open at all, each a FIFO: the Steam-like
+# app's (the tray draws that app as a glyph) and the tray icons of two apps,
+# one named by its path and one only in the app's own icon directory. An
+# open is logged, and the FIFO is replaced by an empty file before the
+# opener can go on, so no open of it blocks the shell, now or later.
 GLYPH_ICON = FIFOS / "glyph-icon.png"
-if not GLYPH_ICON.exists():
-    os.mkfifo(GLYPH_ICON)
+PATH_ICON = FIFOS / "path-icon.png"
+DIR_ICON = FIFOS / "foamy-dir-icon"
+WATCHED_ICONS = {GLYPH_ICON: "/org/foamy/Steam", PATH_ICON: "/org/foamy/PathIcon", DIR_ICON: "/org/foamy/DirIcon"}
+for icon in WATCHED_ICONS:
+    if not icon.exists():
+        os.mkfifo(icon)
 
 
-def watch_glyph_icon():
+def watch_icon(fifo, owner):
     # Returns once a reader opens the FIFO. The reader's read then waits
     # until this end is closed, so the open is logged before it goes on.
-    fd = os.open(GLYPH_ICON, os.O_WRONLY)
+    fd = os.open(fifo, os.O_WRONLY)
     with events_file.open("a") as out:
-        out.write("/org/foamy/Steam - icon opened\n")
-    empty = FIFOS / "glyph-icon.tmp"
+        out.write(f"{owner} - icon opened\n")
+    empty = fifo.with_suffix(".tmp")
     empty.write_bytes(b"")
-    empty.replace(GLYPH_ICON)
+    empty.replace(fifo)
     os.close(fd)
 
 
@@ -156,13 +163,14 @@ class Menu(dbus.service.Object):
 
 
 class Item(dbus.service.Object):
-    def __init__(self, path, item_id, title, line, menu, tooltip="", icon_name=""):
+    def __init__(self, path, item_id, title, line, menu, tooltip="", icon_name="", icon_theme_path=""):
         super().__init__(bus, path)
         self.path = path
         self.item_id = item_id
         self.title = title
         self.tooltip = tooltip
         self.icon_name = icon_name
+        self.icon_theme_path = icon_theme_path
         self.line = line
         # The item's exported Menu, or None for an app without a DBusMenu.
         self.menu_path = menu.path if menu else None
@@ -184,6 +192,9 @@ class Item(dbus.service.Object):
         # An app without a DBusMenu has no Menu property.
         if self.menu_path:
             props["Menu"] = dbus.ObjectPath(self.menu_path)
+        # Where Quickshell looks for an IconName that the icon theme lacks.
+        if self.icon_theme_path:
+            props["IconThemePath"] = self.icon_theme_path
         return props
 
     @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
@@ -290,8 +301,21 @@ items = [
     Item("/org/foamy/Spotify", "spotify-client", "spotify", 2, spotify_menu),
     Item("/org/foamy/Plain", "foamy-plain", "Plain app", 3, None),
     Item("/org/foamy/Steam", "steam", "Steam", 4, steam_menu, icon_name=str(GLYPH_ICON)),
+    # Tray icons that name a file: by its path, and by a name that only the
+    # app's own icon directory (IconThemePath) has.
+    Item("/org/foamy/PathIcon", "foamy-path-icon", "Path icon app", 5, None, icon_name=str(PATH_ICON)),
+    Item(
+        "/org/foamy/DirIcon",
+        "foamy-dir-icon",
+        "Icon directory app",
+        6,
+        None,
+        icon_name=DIR_ICON.name,
+        icon_theme_path=str(FIFOS),
+    ),
 ]
-threading.Thread(target=watch_glyph_icon, daemon=True).start()
+for icon, owner in WATCHED_ICONS.items():
+    threading.Thread(target=watch_icon, args=(icon, owner), daemon=True).start()
 for item in items:
     GLib.timeout_add(50, item.poll)
 GLib.MainLoop().run()
