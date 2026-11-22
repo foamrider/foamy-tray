@@ -62,11 +62,6 @@ TrayMenu.qml: id-shadows-member: Id for object Flickable shadows property "flick
 TrayMenu.qml: id-shadows-member: Id for object FoamyCursor shadows property "cursor". Rename one or the other. | if (stop < backStops || stop >= cursor.count)
 TrayMenu.qml: id-shadows-member: Note: Id defined here | id: cursor
 TrayMenu.qml: id-shadows-member: Note: Id defined here | id: flick
-TrayMenu.qml: missing-property: Member "body" not found on type "QObject" | font.pixelSize: FoamyStyle.font.body
-TrayMenu.qml: missing-property: Member "body" not found on type "QObject" | font.pixelSize: FoamyStyle.font.body
-TrayMenu.qml: missing-property: Member "subtitle" not found on type "QObject" | width: FoamyStyle.font.subtitle
-TrayMenu.qml: missing-property: Member "subtitle" not found on type "QObject" | width: FoamyStyle.font.subtitle
-TrayMenu.qml: missing-property: Member "subtitle" not found on type "QObject" | width: FoamyStyle.font.subtitle
 TrayMenu.qml: unqualified: Unqualified access | cursor.hover(row.stop)
 TrayMenu.qml: unqualified: Unqualified access | hasCursor: row.stop >= 0 && cursor.at(row.stop)
 TrayMenu.qml: unqualified: Unqualified access | menu.activate(row.stop)
