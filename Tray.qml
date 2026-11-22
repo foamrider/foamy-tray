@@ -156,13 +156,14 @@ BarWidget {
     // activeTrayItem.menu, so assigning a new item invalidates the old root's
     // children immediately, before any nested opener referencing them would
     // otherwise get torn down.
-    var switching = trayMenuOpen && activeTrayAnchor !== anchorItem
+    var shown = trayMenuPopup.visible
     resetTrayMenu()
     activeTrayItem = item
     activeTrayAnchor = anchorItem
     trayMenuOpen = true
-    // An open card moving to another icon needs a new anchor rect.
-    if (switching)
+    // A card that is still shown (open, or fading out after a close) is not
+    // anchored again as it opens, so give it the new icon's place.
+    if (shown)
       Qt.callLater(reanchorTrayMenu)
     focusTrayMenu()
   }

@@ -1,4 +1,4 @@
-"""Synthetic tray apps for tests/runtime.py: three with DBusMenus, two without.
+"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, one without.
 
 Runs only on the private bus that tests/runtime.py gets from the foamy-kit
 harness; it refuses to start on any other bus.
@@ -270,6 +270,17 @@ spotify_menu = Menu(
         (5, {"label": "Exit"}, []),
     ],
 )
+# The shape of Spotify's menu (two entries around a separator), so a card
+# that switches from one menu to the other keeps its size.
+steam_menu = Menu(
+    "/org/foamy/Steam/Menu",
+    "/org/foamy/Steam",
+    [
+        (1, {"label": "Library"}, []),
+        (2, {"type": "separator"}, []),
+        (3, {"label": "Exit Steam"}, []),
+    ],
+)
 items = [
     Item("/org/foamy/One", "foamy-test", "Test app", 0, first_menu),
     # An oversized, multi-line tooltip title with markup, as any app may send.
@@ -278,7 +289,7 @@ items = [
     ),
     Item("/org/foamy/Spotify", "spotify-client", "spotify", 2, spotify_menu),
     Item("/org/foamy/Plain", "foamy-plain", "Plain app", 3, None),
-    Item("/org/foamy/Steam", "steam", "Steam", 4, None, icon_name=str(GLYPH_ICON)),
+    Item("/org/foamy/Steam", "steam", "Steam", 4, steam_menu, icon_name=str(GLYPH_ICON)),
 ]
 threading.Thread(target=watch_glyph_icon, daemon=True).start()
 for item in items:

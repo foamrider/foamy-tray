@@ -33,6 +33,8 @@ ShellRoot {
   property real markCenter: 0
   // trayStart() before a widget grows.
   property real trayStartBefore: 0
+  // The card's height before it switches menus.
+  property real cardHeight: 0
   property int first: 0
   property int second: 1
   property int spotify: -1
@@ -209,20 +211,20 @@ ShellRoot {
     var anchor = index >= 0 ? t.trayAnchor(index) : null
     return t.trayMenuOpen && !!anchor && t.activeTrayItem === t.trayItems[index] && t.menuPopup.anchorItem === anchor && t.openPanelIndicatorItem === anchor && slotFor("foamy.tray").panelIndicatorItem === anchor
   }
-  // How far the open card's middle is from the middle of the first app's
-  // icon, in the bar window's pixels. Meaningful only where the screen edge
-  // does not push the card aside.
-  function cardOffset(t) {
-    var anchor = t.trayAnchor(appIndex(t, "foamy-test"))
+  // How far the open card's middle is from the middle of the icon of app
+  // `id` (default the first app), in the bar window's pixels. Meaningful
+  // only where the screen edge does not push the card aside.
+  function cardOffset(t, id) {
+    var anchor = t.trayAnchor(appIndex(t, id || "foamy-test"))
     if (!anchor)
       return Infinity
     var iconMiddle = anchor.mapToItem(null, anchor.width / 2, 0).x
     return Math.abs(t.menuPopup.anchor.rect.x + t.menuPopup.implicitWidth / 2 - iconMiddle)
   }
   // How far the middle of the open-panel mark the bar draws is from the
-  // middle of the first app's icon.
-  function markOffset(t) {
-    var anchor = t.trayAnchor(appIndex(t, "foamy-test"))
+  // middle of the icon of app `id` (default the first app).
+  function markOffset(t, id) {
+    var anchor = t.trayAnchor(appIndex(t, id || "foamy-test"))
     var mark = null
     function walk(item) {
       if (item.z === 50 && item.radius !== undefined && item.visible && Qt.colorEqual(item.color, Commons.Color.accent))
@@ -852,7 +854,7 @@ ShellRoot {
       break
     case 90:
       if (!test.settle(function () {
-        // A card reopened during its fade keeps its old place.
+        // Stage 54 checks a new open: the card closed above has faded out.
         var neighbour = test.widget()
         return !t.menuPopup.visible && !!neighbour && neighbour.width === 200 && neighbour.mapToItem(null, 0, 0).x >= t.mapToItem(null, t.width, 0).x && !!test.hosted() && test.hosted().width === 40
       }, "the tray moves in front of another widget"))
@@ -936,9 +938,52 @@ ShellRoot {
         return !t.menuPopup.visible
       }, "the closed card fades out"))
         break
-      t.openTrayMenu(t.trayItems[test.appIndex(t, "foamy-test")], t.trayAnchor(test.appIndex(t, "foamy-test")))
+      // A Steam-like app joins, with a menu of the shape of Spotify's.
+      status.setText("Active\nPassive\nActive\n\nActive\n")
+      break
+    case 94:
+      if (!test.settle(function () {
+        var steam = test.appIndex(t, "steam")
+        return steam >= 0 && !!t.trayAnchor(steam) && !!t.trayItems[steam].menu
+      }, "a Steam-like app with a menu joins"))
+        break
+      t.openTrayMenu(t.trayItems[test.appIndex(t, "steam")], t.trayAnchor(test.appIndex(t, "steam")))
+      break
+    case 95:
+      // A card closed before it has faded in is hidden at once.
+      if (!test.settle(function () {
+        return t.trayMenuOpen && !!m && m.entries.length === 3 && !!t.menuPopup.cardItem && t.menuPopup.cardItem.opacity >= 1 && test.cardOffset(t, "steam") <= 1
+      }, "the Steam-like app's menu is open in a shown card"))
+        break
+      test.cardHeight = t.menuPopup.implicitHeight
+      t.menuPopup.close()
+      // Spotify's menu opens before the card has faded out. That menu is
+      // loaded already (a left-click needs it) and as tall as Steam's, so
+      // the card neither shows anew nor changes size: only the tray can
+      // anchor it to its new icon.
+      var spotify = test.appIndex(t, "spotify-client")
+      t.openTrayMenu(t.trayItems[spotify], t.trayAnchor(spotify))
+      break
+    case 96:
+      if (!test.settle(function () {
+        return t.trayMenuOpen && test.cardOffset(t, "spotify-client") <= 1 && test.markOffset(t, "spotify-client") <= 1
+      }, function () {
+        return "a menu opened on another icon as the card fades out moves there: card " + test.cardOffset(t, "spotify-client") + " px, mark " + test.markOffset(t, "spotify-client") + " px off"
+      }))
+        break
+      test.check(t.menuPopup.implicitHeight === test.cardHeight, "the card kept its size as it switched menus: " + t.menuPopup.implicitHeight + " of " + test.cardHeight + " px")
       test.widget().grown = 0
       test.hosted().grown = 0
+      // The Steam-like app leaves while a menu is open, so that no icon is
+      // rebuilt below while the closed card fades out (see stage 57).
+      status.setText("Active\nPassive\nActive\n")
+      break
+    case 97:
+      if (!test.settle(function () {
+        return t.trayItems.length === 2 && t.trayMenuOpen
+      }, "the Steam-like app leaves"))
+        break
+      t.openTrayMenu(t.trayItems[test.appIndex(t, "foamy-test")], t.trayAnchor(test.appIndex(t, "foamy-test")))
       // The app turns passive (or quits) while its menu is open.
       status.setText("Passive\nPassive\nActive\n")
       test.stage = 57
