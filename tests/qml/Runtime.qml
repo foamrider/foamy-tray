@@ -944,8 +944,12 @@ ShellRoot {
       test.stage = 57
       break
     case 57:
+      // Apps come back below only once the closed card is gone. Offscreen,
+      // Quickshell re-anchors a card whose icon is rebuilt by hiding and
+      // showing it, and in the last frame of its fade-out that leaves the
+      // card shown.
       if (!test.settle(function () {
-        return t.trayItems.length === 1 && !t.trayMenuOpen
+        return t.trayItems.length === 1 && !t.trayMenuOpen && !t.menuPopup.visible
       }, "a menu closes when its app's icon goes away"))
         break
       test.configure("right", true)
@@ -994,7 +998,16 @@ ShellRoot {
       // Hover the second app, whose title is 20,000 characters long: the
       // host sizes its tooltip to the text the hover hands it. Only one
       // hover per run: once the host's tooltip popup is up, the offscreen
-      // run delivers no further hover to the bar.
+      // run delivers no further hover to the bar. And only once the bar is
+      // still: a closed menu's card that hides after the hover takes the
+      // hover from the bar, and after an app joins the bar lays the tray
+      // out in steps, its slot first and then the section around it, which
+      // moves the icon from under the pointer.
+      if (!test.settle(function () {
+        var slot = test.slotFor("foamy.tray")
+        return !t.menuPopup.visible && Math.abs(slot.width - slot.implicitWidth) < 0.5 && slot.x + slot.width <= slot.parent.width + 0.5
+      }, "the bar is still before an icon is hovered"))
+        break
       var secondIcon = t.trayAnchor(test.appIndex(t, "foamy-second"))
       ev.mouseMove(secondIcon, secondIcon.width / 2, secondIcon.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       break
