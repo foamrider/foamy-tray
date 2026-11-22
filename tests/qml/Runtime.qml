@@ -13,14 +13,15 @@ import "plugin/TrayModel.js" as TrayModel
 import "plugin/kit/FoamyText.js" as FoamyText
 
 // Offscreen integration test, run by tests/runtime.py: the host's real
-// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and four synthetic apps on a
+// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and five synthetic apps on a
 // private D-Bus session supply tray items and DBusMenus. Covers the
 // tray-section hooks (sectionHost, sectionEdge, sectionShown, tray layout,
 // drag drop target), passive items, the open-panel mark, real mouse
 // buttons and hover on the icons, the glyphs setting, and the menu's
 // keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
 // activation and reset on close, real mouse clicks on a submenu row and an
-// entry, and an app without a DBusMenu.
+// entry, an app without a DBusMenu, and an app drawn as a glyph whose icon
+// names a FIFO.
 ShellRoot {
   id: test
   property int checks: 0
@@ -30,6 +31,10 @@ ShellRoot {
   property var savedProbe: null
   property var savedTray: null
   property real markCenter: 0
+  // trayStart() before a widget grows.
+  property real trayStartBefore: 0
+  // The card's height before it switches menus.
+  property real cardHeight: 0
   property int first: 0
   property int second: 1
   property int spotify: -1
@@ -41,23 +46,32 @@ ShellRoot {
   // Stages run back to back. A stage whose check needs an asynchronous
   // result (the fixture's status poll, a D-Bus round trip, the bar's
   // relayout) gates on it with settle(): when the condition is not true yet,
-  // the stage runs again once it is, or fails after `settleMs`.
+  // the stage runs again once it is, or fails after `settleMs`. The checks
+  // the stage made before it waited run again then, so they are not counted
+  // twice. `message` may be a function, so that a failure gives what was
+  // measured when the wait ended.
   readonly property int settleMs: 15000
   property bool waiting: false
+  // `checks` when the current stage began.
+  property int stageChecks: 0
   FoamyWait {
     id: wait
   }
   function settle(condition, message) {
+    var text = function () {
+      return typeof message === "function" ? message() : message
+    }
     if (condition())
-      return check(true, message)
+      return check(true, text())
     stage--
+    checks = stageChecks
     waiting = true
     wait.waitFor(condition, settleMs, function (ok) {
       waiting = false
       if (ok)
         driver.restart()
       else
-        check(false, message + " (not true after " + settleMs + " ms)")
+        check(false, text() + " (not true after " + settleMs + " ms)")
     })
     return false
   }
@@ -153,6 +167,14 @@ ShellRoot {
   function widget() {
     return bar.moduleWidgets("test.widget")[0]
   }
+  // The widget in the tray's own section while the menus' layout is set.
+  function hosted() {
+    return bar.moduleWidgets("test.hosted")[0]
+  }
+  // Where the tray's slot starts in the bar window.
+  function trayStart() {
+    return slotFor("foamy.tray").mapToItem(null, 0, 0).x
+  }
   function slotFor(id) {
     for (var i = 0; i < bar.moduleSlots.length; i++)
       if (bar.moduleSlots[i].activeItem && bar.moduleSlots[i].activeItem.moduleName === id)
@@ -189,20 +211,20 @@ ShellRoot {
     var anchor = index >= 0 ? t.trayAnchor(index) : null
     return t.trayMenuOpen && !!anchor && t.activeTrayItem === t.trayItems[index] && t.menuPopup.anchorItem === anchor && t.openPanelIndicatorItem === anchor && slotFor("foamy.tray").panelIndicatorItem === anchor
   }
-  // How far the open card's middle is from the middle of the first app's
-  // icon, in the bar window's pixels. Meaningful only where the screen edge
-  // does not push the card aside.
-  function cardOffset(t) {
-    var anchor = t.trayAnchor(appIndex(t, "foamy-test"))
+  // How far the open card's middle is from the middle of the icon of app
+  // `id` (default the first app), in the bar window's pixels. Meaningful
+  // only where the screen edge does not push the card aside.
+  function cardOffset(t, id) {
+    var anchor = t.trayAnchor(appIndex(t, id || "foamy-test"))
     if (!anchor)
       return Infinity
     var iconMiddle = anchor.mapToItem(null, anchor.width / 2, 0).x
     return Math.abs(t.menuPopup.anchor.rect.x + t.menuPopup.implicitWidth / 2 - iconMiddle)
   }
   // How far the middle of the open-panel mark the bar draws is from the
-  // middle of the first app's icon.
-  function markOffset(t) {
-    var anchor = t.trayAnchor(appIndex(t, "foamy-test"))
+  // middle of the icon of app `id` (default the first app).
+  function markOffset(t, id) {
+    var anchor = t.trayAnchor(appIndex(t, id || "foamy-test"))
     var mark = null
     function walk(item) {
       if (item.z === 50 && item.radius !== undefined && item.visible && Qt.colorEqual(item.color, Commons.Color.accent))
@@ -270,8 +292,11 @@ ShellRoot {
     id: widgetComponent
     BarWidget {
       id: probe
-      implicitWidth: vertical ? barSize : setting("extent", 120)
-      implicitHeight: vertical ? setting("extent", 120) : barSize
+      // Pixels added to the extent, as a widget whose content changes
+      // grows.
+      property real grown: 0
+      implicitWidth: vertical ? barSize : setting("extent", 120) + grown
+      implicitHeight: vertical ? setting("extent", 120) + grown : barSize
       property bool opened: false
       function open() {
         opened = true
@@ -314,6 +339,9 @@ ShellRoot {
           component: trayComponent
         },
         "test.widget": {
+          component: widgetComponent
+        },
+        "test.hosted": {
           component: widgetComponent
         }
       })
@@ -381,6 +409,7 @@ ShellRoot {
   function runStage() {
     var t = test.tray()
     var m = t ? t.trayMenu : null
+    test.stageChecks = test.checks
     switch (test.stage++) {
     case 0:
       test.check(!!t, "real host loads the tray")
@@ -797,7 +826,8 @@ ShellRoot {
       // Omarchy's default place: first in the right section, with widgets
       // after it. The tray grows and shrinks at its left edge there, so an
       // app joining or leaving moves the other icons, and the screen edge
-      // does not hold the card in place.
+      // does not hold the card in place. A widget in the tray's own section
+      // sits before the icons.
       bar.barConfig = {
         position: "top",
         background: "opaque",
@@ -811,16 +841,22 @@ ShellRoot {
               extent: 200
             }
           ],
-          tray: []
+          tray: [
+            {
+              id: "test.hosted",
+              label: "In the tray",
+              extent: 40
+            }
+          ]
         }
       }
       test.stage = 90
       break
     case 90:
       if (!test.settle(function () {
-        // A card reopened during its fade keeps its old place.
+        // Stage 54 checks a new open: the card closed above has faded out.
         var neighbour = test.widget()
-        return !t.menuPopup.visible && !!neighbour && neighbour.width === 200 && neighbour.mapToItem(null, 0, 0).x >= t.mapToItem(null, t.width, 0).x
+        return !t.menuPopup.visible && !!neighbour && neighbour.width === 200 && neighbour.mapToItem(null, 0, 0).x >= t.mapToItem(null, t.width, 0).x && !!test.hosted() && test.hosted().width === 40
       }, "the tray moves in front of another widget"))
         break
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
@@ -830,7 +866,9 @@ ShellRoot {
       test.check(t.trayMenuOpen && t.activeTrayItem === t.trayItems[test.first], "the first app's menu is open again")
       if (!test.settle(function () {
         return test.centredOnFirstApp(t)
-      }, "the card and the bar's mark open centred on the icon: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+      }, function () {
+        return "the card and the bar's mark open centred on the icon: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
         break
       // Another app joins while the menu is open.
       status.setText("Active\nActive\nActive\n")
@@ -843,7 +881,9 @@ ShellRoot {
       test.check(test.menuOnFirstApp(t), "another app joining keeps the menu open")
       if (!test.settle(function () {
         return test.centredOnFirstApp(t)
-      }, "the card and the bar's mark move with the icon when another app joins: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+      }, function () {
+        return "the card and the bar's mark move with the icon when another app joins: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
         break
       // Another app leaves.
       status.setText("Active\nPassive\nActive\n")
@@ -856,14 +896,105 @@ ShellRoot {
       test.check(test.menuOnFirstApp(t), "another app leaving keeps the menu open")
       if (!test.settle(function () {
         return test.centredOnFirstApp(t)
-      }, "the card and the bar's mark move with the icon when another app leaves: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"))
+      }, function () {
+        return "the card and the bar's mark move with the icon when another app leaves: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
         break
+      // The widget beside the tray grows, as its content changes: the bar
+      // moves the whole tray to the left.
+      test.trayStartBefore = test.trayStart()
+      test.widget().grown = 40
+      test.stage = 91
+      break
+    case 91:
+      if (!test.settle(function () {
+        return Math.abs(test.trayStart() - test.trayStartBefore + 40) < 1 && test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark follow the icon when a widget beside the tray grows: tray moved " + (test.trayStart() - test.trayStartBefore) + " px, card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      // The widget in the tray's section grows: the tray grows to the left
+      // and its icons move right inside it, so the icon stays on the screen
+      // but moves in the tray's slot, where the bar draws the mark.
+      test.trayStartBefore = test.trayStart()
+      test.hosted().grown = 30
+      break
+    case 92:
+      if (!test.settle(function () {
+        return Math.abs(test.trayStart() - test.trayStartBefore + 30) < 1 && test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark follow the icon when a widget in the tray grows: tray moved " + (test.trayStart() - test.trayStartBefore) + " px, card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      // The menu closes with two icons in the tray. The bar fades its mark
+      // out as the card fades: the next frames still draw it.
+      var markSlot = test.slotFor("foamy.tray")
+      var markWidth = markSlot.panelIndicatorExtent
+      t.menuPopup.close()
+      test.check(!t.trayMenuOpen && t.menuPopup.visible && test.markOffset(t) <= 1 && markSlot.panelIndicatorExtent === markWidth, "the bar's mark fades out under the icon: " + test.markOffset(t) + " px off, " + markSlot.panelIndicatorExtent + " of " + markWidth + " px wide")
+      break
+    case 93:
+      if (!test.settle(function () {
+        return !t.menuPopup.visible
+      }, "the closed card fades out"))
+        break
+      // A Steam-like app joins, with a menu of the shape of Spotify's.
+      status.setText("Active\nPassive\nActive\n\nActive\n")
+      break
+    case 94:
+      if (!test.settle(function () {
+        var steam = test.appIndex(t, "steam")
+        return steam >= 0 && !!t.trayAnchor(steam) && !!t.trayItems[steam].menu
+      }, "a Steam-like app with a menu joins"))
+        break
+      t.openTrayMenu(t.trayItems[test.appIndex(t, "steam")], t.trayAnchor(test.appIndex(t, "steam")))
+      break
+    case 95:
+      // A card closed before it has faded in is hidden at once.
+      if (!test.settle(function () {
+        return t.trayMenuOpen && !!m && m.entries.length === 3 && !!t.menuPopup.cardItem && t.menuPopup.cardItem.opacity >= 1 && test.cardOffset(t, "steam") <= 1
+      }, "the Steam-like app's menu is open in a shown card"))
+        break
+      test.cardHeight = t.menuPopup.implicitHeight
+      t.menuPopup.close()
+      // Spotify's menu opens before the card has faded out. That menu is
+      // loaded already (a left-click needs it) and as tall as Steam's, so
+      // the card neither shows anew nor changes size: only the tray can
+      // anchor it to its new icon.
+      var spotify = test.appIndex(t, "spotify-client")
+      t.openTrayMenu(t.trayItems[spotify], t.trayAnchor(spotify))
+      break
+    case 96:
+      if (!test.settle(function () {
+        return t.trayMenuOpen && test.cardOffset(t, "spotify-client") <= 1 && test.markOffset(t, "spotify-client") <= 1
+      }, function () {
+        return "a menu opened on another icon as the card fades out moves there: card " + test.cardOffset(t, "spotify-client") + " px, mark " + test.markOffset(t, "spotify-client") + " px off"
+      }))
+        break
+      test.check(t.menuPopup.implicitHeight === test.cardHeight, "the card kept its size as it switched menus: " + t.menuPopup.implicitHeight + " of " + test.cardHeight + " px")
+      test.widget().grown = 0
+      test.hosted().grown = 0
+      // The Steam-like app leaves while a menu is open, so that no icon is
+      // rebuilt below while the closed card fades out (see stage 57).
+      status.setText("Active\nPassive\nActive\n")
+      break
+    case 97:
+      if (!test.settle(function () {
+        return t.trayItems.length === 2 && t.trayMenuOpen
+      }, "the Steam-like app leaves"))
+        break
+      t.openTrayMenu(t.trayItems[test.appIndex(t, "foamy-test")], t.trayAnchor(test.appIndex(t, "foamy-test")))
       // The app turns passive (or quits) while its menu is open.
       status.setText("Passive\nPassive\nActive\n")
+      test.stage = 57
       break
     case 57:
+      // Apps come back below only once the closed card is gone. Offscreen,
+      // Quickshell re-anchors a card whose icon is rebuilt by hiding and
+      // showing it, and in the last frame of its fade-out that leaves the
+      // card shown.
       if (!test.settle(function () {
-        return t.trayItems.length === 1 && !t.trayMenuOpen
+        return t.trayItems.length === 1 && !t.trayMenuOpen && !t.menuPopup.visible
       }, "a menu closes when its app's icon goes away"))
         break
       test.configure("right", true)
@@ -912,7 +1043,16 @@ ShellRoot {
       // Hover the second app, whose title is 20,000 characters long: the
       // host sizes its tooltip to the text the hover hands it. Only one
       // hover per run: once the host's tooltip popup is up, the offscreen
-      // run delivers no further hover to the bar.
+      // run delivers no further hover to the bar. And only once the bar is
+      // still: a closed menu's card that hides after the hover takes the
+      // hover from the bar, and after an app joins the bar lays the tray
+      // out in steps, its slot first and then the section around it, which
+      // moves the icon from under the pointer.
+      if (!test.settle(function () {
+        var slot = test.slotFor("foamy.tray")
+        return !t.menuPopup.visible && Math.abs(slot.width - slot.implicitWidth) < 0.5 && slot.x + slot.width <= slot.parent.width + 0.5
+      }, "the bar is still before an icon is hovered"))
+        break
       var secondIcon = t.trayAnchor(test.appIndex(t, "foamy-second"))
       ev.mouseMove(secondIcon, secondIcon.width / 2, secondIcon.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       break
@@ -987,6 +1127,20 @@ ShellRoot {
         break
       Commons.Color.shellValues = {}
       test.configure("right", true)
+      // A Steam-like app joins: the tray draws it as a glyph, and its icon
+      // names a FIFO.
+      status.setText("Active\nActive\nActive\nActive\nActive\n")
+      break
+    case 67:
+      if (!test.settle(function () {
+        var anchor = t.trayAnchor(test.appIndex(t, "steam"))
+        var parts = anchor ? test.iconParts(anchor) : null
+        return !!parts && parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{f1b6}"
+      }, "a Steam-like app is drawn as a glyph"))
+        break
+      // An Image loads its source as the icon is made, and the fixture logs
+      // an open of the file before the shell can go on.
+      test.check(test.eventLog().indexOf("/org/foamy/Steam - icon opened") === -1, "an app drawn as a glyph does not open the icon file it names")
       test.finish()
       break
     }

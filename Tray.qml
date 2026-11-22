@@ -18,11 +18,13 @@ BarWidget {
   property var activeTrayItem: null
   property var activeTrayAnchor: null
   // The 4.5 bar puts its open-panel mark under this item: the icon whose
-  // menu is open, not the middle of the whole tray. The bar places the mark
-  // only when this item changes, not when the item moves later, so
-  // reanchorAfterLayout sets markReleased for a moment to name it again.
+  // menu is open, not the middle of the whole tray. It stays named while a
+  // closed menu's card fades out, as the bar fades the mark out with it.
+  // The bar places the mark only when this item changes, not when the item
+  // moves later, so reanchorAfterLayout sets markReleased for a moment to
+  // name it again.
   property bool markReleased: false
-  readonly property Item openPanelIndicatorItem: trayMenuOpen && !markReleased ? activeTrayAnchor : null
+  readonly property Item openPanelIndicatorItem: (trayMenuOpen || trayMenuPopup.visible) && !markReleased ? activeTrayAnchor : null
   // The open menu's card and its body (TrayMenu, built on first open).
   readonly property alias menuPopup: trayMenuPopup
   readonly property Item trayMenu: trayMenuPopup.bodyItem
@@ -154,13 +156,14 @@ BarWidget {
     // activeTrayItem.menu, so assigning a new item invalidates the old root's
     // children immediately, before any nested opener referencing them would
     // otherwise get torn down.
-    var switching = trayMenuOpen && activeTrayAnchor !== anchorItem
+    var shown = trayMenuPopup.visible
     resetTrayMenu()
     activeTrayItem = item
     activeTrayAnchor = anchorItem
     trayMenuOpen = true
-    // An open card moving to another icon needs a new anchor rect.
-    if (switching)
+    // A card that is still shown (open, or fading out after a close) is not
+    // anchored again as it opens, so give it the new icon's place.
+    if (shown)
       Qt.callLater(reanchorTrayMenu)
     focusTrayMenu()
   }
@@ -283,8 +286,6 @@ BarWidget {
       if (root.trayItems[index] !== root.activeTrayItem)
         return
       root.activeTrayAnchor = item
-      if (root.trayMenuOpen)
-        reanchorAfterLayout.restart()
     }
     TrayItem {
       required property int index
@@ -293,10 +294,28 @@ BarWidget {
     }
   }
 
-  // An app joining or leaving resizes the tray, and the bar moves the icons
-  // in its layout pass of the next frame: on the first frame the open menu's
-  // icon is still at its old place. Anchor the card and the bar's mark again
-  // on the second.
+  // The open menu's icon and each item it lies in, as "x y" pairs. The card
+  // and the bar's mark take their place from the icon only when they are
+  // anchored, but the icon moves when an app or a widget in the tray's
+  // section comes, goes or resizes, and with the tray when a widget beside
+  // it does. Reading x and y up the parent chain makes this change with
+  // every such move, also one inside the tray that leaves the icon where it
+  // was on the screen: the bar draws the mark in the tray's own slot.
+  readonly property string activeTrayAnchorPlace: {
+    var place = []
+    var item = activeTrayAnchor
+    while (item) {
+      place.push(item.x, item.y)
+      item = item.parent
+    }
+    return place.join(" ")
+  }
+  onActiveTrayAnchorPlaceChanged: if (trayMenuOpen)
+    reanchorAfterLayout.restart()
+
+  // The bar's layout pass of the next frame can move the icon again (the
+  // tray's slot after its icons), so anchor the card and the bar's mark
+  // again on the second frame after the last move.
   FrameAnimation {
     id: reanchorAfterLayout
     onTriggered: {
@@ -440,7 +459,10 @@ BarWidget {
       visible: !trayItemRoot.useReplacementGlyph
       width: Style.space(12)
       height: Style.space(12)
-      icon: trayItemRoot.connectionIcon
+      // A hidden Image still loads its source, and opening a file the app
+      // names can stall the shell. An app drawn as a glyph never shows its
+      // icon, so it gets none.
+      icon: trayItemRoot.useReplacementGlyph ? "" : trayItemRoot.connectionIcon
       attention: trayItemRoot.connectionIcon !== String(trayItemRoot.modelData.icon || "")
       // WARP ships white PNGs without a symbolic icon name.
       monochrome: TrayModel.monochrome(trayItemRoot.modelData)

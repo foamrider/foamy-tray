@@ -1,4 +1,4 @@
-"""Synthetic tray apps for tests/runtime.py: three with DBusMenus, one without.
+"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, one without.
 
 Runs only on the private bus that tests/runtime.py gets from the foamy-kit
 harness; it refuses to start on any other bus.
@@ -7,13 +7,16 @@ harness; it refuses to start on any other bus.
 
 Line 1 of the status file is the first app's status (Passive/Active/
 NeedsAttention), line 2 the second app's, line 3 a Spotify-like app's that
-hides to the tray, line 4 an app without a DBusMenu (Passive when missing).
+hides to the tray, line 4 an app without a DBusMenu, line 5 a Steam-like app
+that the tray draws as a glyph (Passive when missing).
 Menu clicks are appended to the events file as "<item path> <menu id> <event>",
-item method calls as "<item path> - <method>".
+item method calls as "<item path> - <method>", and an open of the Steam-like
+app's icon file as "<item path> - icon opened".
 """
 
 import os
 import sys
+import threading
 from pathlib import Path
 
 import dbus
@@ -39,6 +42,26 @@ FIFOS.mkdir(exist_ok=True)
 for fifo in ("fifo.png", "foamy-fifo"):
     if not (FIFOS / fifo).exists():
         os.mkfifo(FIFOS / fifo)
+# The Steam-like app names its icon by the path of a FIFO. The tray draws
+# that app as a glyph, so the shell must not open the file at all. An open
+# is logged, and the FIFO is replaced by an empty file before the opener
+# can go on, so a shell that opens it, now or later, is not held by it.
+GLYPH_ICON = FIFOS / "glyph-icon.png"
+if not GLYPH_ICON.exists():
+    os.mkfifo(GLYPH_ICON)
+
+
+def watch_glyph_icon():
+    # Returns once a reader opens the FIFO. The reader's read then waits
+    # until this end is closed, so the open is logged before it goes on.
+    fd = os.open(GLYPH_ICON, os.O_WRONLY)
+    with events_file.open("a") as out:
+        out.write("/org/foamy/Steam - icon opened\n")
+    empty = FIFOS / "glyph-icon.tmp"
+    empty.write_bytes(b"")
+    empty.replace(GLYPH_ICON)
+    os.close(fd)
+
 
 # tests/runtime.py's theme icon, sent again as a menu entry's icon-data.
 THEME_PNG = Path(os.environ["XDG_DATA_HOME"]) / "icons/hicolor/16x16/apps/foamy-theme-icon.png"
@@ -133,12 +156,13 @@ class Menu(dbus.service.Object):
 
 
 class Item(dbus.service.Object):
-    def __init__(self, path, item_id, title, line, menu, tooltip=""):
+    def __init__(self, path, item_id, title, line, menu, tooltip="", icon_name=""):
         super().__init__(bus, path)
         self.path = path
         self.item_id = item_id
         self.title = title
         self.tooltip = tooltip
+        self.icon_name = icon_name
         self.line = line
         # The item's exported Menu, or None for an app without a DBusMenu.
         self.menu_path = menu.path if menu else None
@@ -152,7 +176,7 @@ class Item(dbus.service.Object):
             "Id": self.item_id,
             "Title": self.title,
             "Status": self.status,
-            "IconName": "",
+            "IconName": self.icon_name,
             "IconPixmap": PIXMAP,
             "ItemIsMenu": False,
             "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), self.tooltip, ""), signature="sa(iiay)ss"),
@@ -246,6 +270,17 @@ spotify_menu = Menu(
         (5, {"label": "Exit"}, []),
     ],
 )
+# The shape of Spotify's menu (two entries around a separator), so a card
+# that switches from one menu to the other keeps its size.
+steam_menu = Menu(
+    "/org/foamy/Steam/Menu",
+    "/org/foamy/Steam",
+    [
+        (1, {"label": "Library"}, []),
+        (2, {"type": "separator"}, []),
+        (3, {"label": "Exit Steam"}, []),
+    ],
+)
 items = [
     Item("/org/foamy/One", "foamy-test", "Test app", 0, first_menu),
     # An oversized, multi-line tooltip title with markup, as any app may send.
@@ -254,7 +289,9 @@ items = [
     ),
     Item("/org/foamy/Spotify", "spotify-client", "spotify", 2, spotify_menu),
     Item("/org/foamy/Plain", "foamy-plain", "Plain app", 3, None),
+    Item("/org/foamy/Steam", "steam", "Steam", 4, steam_menu, icon_name=str(GLYPH_ICON)),
 ]
+threading.Thread(target=watch_glyph_icon, daemon=True).start()
 for item in items:
     GLib.timeout_add(50, item.poll)
 GLib.MainLoop().run()
