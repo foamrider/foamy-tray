@@ -164,10 +164,12 @@ ShellRoot {
       })(anchor)
     return parts
   }
-  // The first app's menu is open.
+  // The first app's menu is open, with the card and the bar's open-panel
+  // mark on its icon.
   function menuOnFirstApp(t) {
     var index = appIndex(t, "foamy-test")
-    return t.trayMenuOpen && index >= 0 && t.activeTrayItem === t.trayItems[index]
+    var anchor = index >= 0 ? t.trayAnchor(index) : null
+    return t.trayMenuOpen && !!anchor && t.activeTrayItem === t.trayItems[index] && t.menuPopup.anchorItem === anchor && t.openPanelIndicatorItem === anchor && slotFor("foamy.tray").panelIndicatorItem === anchor
   }
   function inside(item, ancestor) {
     for (var p = item; p; p = p.parent)

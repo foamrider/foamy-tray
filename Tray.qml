@@ -270,6 +270,13 @@ BarWidget {
   Repeater {
     id: trayIcons
     model: root.trayItems
+    // trayItems is a new array whenever any app's status changes, so the
+    // Repeater replaces every icon, and the old icon the menu was anchored
+    // to is gone. Anchor the menu to its app's new icon.
+    onItemAdded: function (index, item) {
+      if (root.trayItems[index] === root.activeTrayItem)
+        root.activeTrayAnchor = item
+    }
     TrayItem {
       required property int index
       x: root.vertical ? (root.barSize - width) / 2 : index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0)
