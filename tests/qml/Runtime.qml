@@ -13,15 +13,16 @@ import "plugin/TrayModel.js" as TrayModel
 import "plugin/kit/FoamyText.js" as FoamyText
 
 // Offscreen integration test, run by tests/runtime.py: the host's real
-// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and five synthetic apps on a
+// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and seven synthetic apps on a
 // private D-Bus session supply tray items and DBusMenus. Covers the
 // tray-section hooks (sectionHost, sectionEdge, sectionShown, tray layout,
 // drag drop target), passive items, the open-panel mark, real mouse
 // buttons and hover on the icons, the glyphs setting, and the menu's
 // keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
 // activation and reset on close, real mouse clicks on a submenu row and an
-// entry, an app without a DBusMenu, and an app drawn as a glyph whose icon
-// names a FIFO.
+// entry, an app without a DBusMenu, an app drawn as a glyph whose icon
+// names a FIFO, and apps whose tray icons name FIFOs by path and in their
+// own icon directory.
 ShellRoot {
   id: test
   property int checks: 0
@@ -1141,6 +1142,24 @@ ShellRoot {
       // An Image loads its source as the icon is made, and the fixture logs
       // an open of the file before the shell can go on.
       test.check(test.eventLog().indexOf("/org/foamy/Steam - icon opened") === -1, "an app drawn as a glyph does not open the icon file it names")
+      // Two apps join whose tray icons are FIFOs: one names it by its path,
+      // one by a name that only its own icon directory has.
+      status.setText("Active\nActive\nActive\nActive\nActive\nActive\nActive\n")
+      break
+    case 68:
+      if (!test.settle(function () {
+        return !!t.trayAnchor(test.appIndex(t, "foamy-path-icon")) && !!t.trayAnchor(test.appIndex(t, "foamy-dir-icon"))
+      }, "two apps whose tray icons name files join the tray"))
+        break
+      // As above, an open would be logged before the shell went on.
+      var opened = ["/org/foamy/PathIcon", "/org/foamy/DirIcon"].filter(function (app) {
+        return test.eventLog().indexOf(app + " - icon opened") !== -1
+      })
+      test.check(opened.length === 0, "a tray icon that names a file, by its path or in the app's icon directory, is not opened: " + JSON.stringify(opened))
+      var drawn = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test"))).images
+      test.check(drawn.length === 1 && drawn[0].status === Image.Ready, "an app's in-memory tray icon is still drawn: " + drawn.map(function (image) {
+        return image.source + " status " + image.status
+      }))
       test.finish()
       break
     }

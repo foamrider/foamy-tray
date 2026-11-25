@@ -200,13 +200,20 @@ BarWidget {
     return true
   }
 
+  // An app's icon can name a file: an absolute IconName, or a name the icon
+  // theme lacks, which Quickshell then opens in the app's IconThemePath.
+  // Quickshell 0.3.2 opens that file on the UI thread as the icon loads, and
+  // a FIFO there blocks the whole shell. So the bar takes what the menu takes
+  // (TrayModel.menuIcon): in-memory images and names the icon theme has. An
+  // app whose icon is only a file gets an empty slot that still takes
+  // clicks. Not covered: for an app that sets an overlay icon, Quickshell
+  // hands over its in-memory URL but makes the image from IconName and
+  // OverlayIconName, which the tray cannot see. The filter can go once
+  // Quickshell opens only regular files, without blocking.
   function trayIconSource(icon) {
-    // Quickshell already resolves the tray icon into a ready-to-use image://
-    // URL, including a "?path=" fallback search dir for apps that ship their
-    // tray icon outside a standard theme (e.g. Steam's flat public/ dir). Hand
-    // it straight to Image; guessing a theme sub-directory here only broke
-    // apps whose layout didn't match the guess.
-    return String(icon || "")
+    return TrayModel.menuIcon(icon, function (name) {
+      return Quickshell.hasThemeIcon(name)
+    })
   }
 
   // Symbolic icons ship a fixed fill (often near-white) that the host is meant
