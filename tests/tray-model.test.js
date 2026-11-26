@@ -70,6 +70,9 @@ test("WARP attention icons drop the baked-in badge", () => {
   assert.equal(Model.warpConnectionIcon(plain), "/a/connected.png")
   // Other apps keep their icon untouched, even one named attention.png.
   assert.equal(Model.warpConnectionIcon({ id: "other", title: "warpaint", icon: "/a/attention.png" }), "/a/attention.png")
+  // So does an icon URL past the bound the tray reads (Model.ICON_URL_MAX).
+  const huge = Object.assign({}, warp, { icon: "/" + "a".repeat(Model.ICON_URL_MAX) + "/attention.png" })
+  assert.equal(Model.warpConnectionIcon(huge), huge.icon)
 })
 
 const rows = [
@@ -261,6 +264,16 @@ test("a tray icon named by an absolute path is a file the bar can check exactly"
     ["image://icon/" + ("/" + "a".repeat(204)).repeat(5), ""],
     ["image://icon/" + "/a".repeat(24), "/a".repeat(24)],
     ["image://icon/" + "/a".repeat(25), ""],
+    // Kernel attributes and devices: reading one can block or wake a device.
+    ["image://icon//sys/power/wakeup_count", ""],
+    ["image://icon//sys/class/hwmon/hwmon0/temp1_input", ""],
+    ["image://icon//proc/bus/pci/00/00.0", ""],
+    ["image://icon//dev/shm/icon.png", ""],
+    ["image://icon//sys", ""],
+    // Only as the first part: other folders may have these names.
+    ["image://icon//usr/share/sys/icon.png", "/usr/share/sys/icon.png"],
+    ["image://icon//system/icon.png", "/system/icon.png"],
+    ["image://icon//devices/icon.png", "/devices/icon.png"],
     // Theme names, the app's icon directory and in-memory images: no file to check.
     ["image://icon/document-open", ""],
     ["image://icon/foamy-dir-icon?path=/tmp/icons", ""],
@@ -298,12 +311,19 @@ test("a huge icon URL is refused before any work on it", () => {
   const started = Date.now()
   assert.equal(Model.iconFile(huge), "")
   assert.equal(Model.menuIcon(huge, () => true), "")
+  assert.equal(Model.iconIsSymbolic(huge + "-symbolic"), false)
   assert.ok(Date.now() - started < 50, `took ${Date.now() - started} ms`)
   // Up to the bound, a URL is read as before.
   const atBound = "image://icon/document-open?path=/" + "a".repeat(Model.ICON_URL_MAX - "image://icon/document-open?path=/".length)
   assert.equal(atBound.length, Model.ICON_URL_MAX)
   assert.equal(Model.menuIcon(atBound, () => true), "image://icon/document-open")
   assert.equal(Model.menuIcon(atBound + "a", () => true), "")
+  const symbolic = "image://icon/" + "a".repeat(Model.ICON_URL_MAX - "image://icon/".length - "-symbolic".length) + "-symbolic"
+  assert.equal(symbolic.length, Model.ICON_URL_MAX)
+  assert.equal(Model.iconIsSymbolic(symbolic), true)
+  assert.equal(Model.iconIsSymbolic("a" + symbolic), false)
+  assert.equal(Model.iconIsSymbolic("image://icon/list-add-symbolic?fallback=list-add"), true)
+  assert.equal(Model.iconIsSymbolic("image://icon/list-add"), false)
 })
 
 test("the check keeps all that stat prints for a path the bar takes", () => {

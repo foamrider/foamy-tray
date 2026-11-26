@@ -49,7 +49,10 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   by a package, such as WARP's under `/usr/lib/warp`, pass. A file under
   your home or `/tmp` does not, nor does a path with a character other
   than letters, digits and `. _ + @ -`, a `.` or `..` part, more than 24
-  parts or more than 1024 characters. Until the check answers, and for a
+  parts or more than 1024 characters. Nothing under `/sys`, `/proc` or
+  `/dev` passes either: those files belong to root but are kernel
+  attributes and devices, and reading one can block or wake a device.
+  Until the check answers, and for a
   file that fails it, the slot is empty but still takes clicks. So is the
   slot of an app that names its icon only in its own icon directory, and
   an app drawn as a glyph gets no check. Quickshell itself still opens

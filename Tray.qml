@@ -340,18 +340,6 @@ BarWidget {
     })
   }
 
-  // Symbolic icons ship a fixed fill (often near-white) that the host is meant
-  // to recolor to its foreground; detect them by the freedesktop "-symbolic"
-  // name suffix so they can be tinted instead of rendered as-is.
-  function iconIsSymbolic(icon) {
-    var url = String(icon || "")
-    // An app's string can be megabytes long; no icon the bar draws is.
-    if (url.length > TrayModel.ICON_URL_MAX)
-      return false
-    var name = url.split("?")[0]
-    return name.slice(-9) === "-symbolic"
-  }
-
   // Hyprland's mapped windows, for apps that hide to the tray (TrayModel.appWindow).
   // The class comes from the live Wayland toplevel, as in the stock dock:
   // lastIpcObject is only filled by a full refresh, so a window mapped since
@@ -519,7 +507,7 @@ BarWidget {
     required property var icon
     property bool monochrome: false
     property bool attention: false
-    readonly property bool recolor: monochrome || root.iconIsSymbolic(icon)
+    readonly property bool recolor: monochrome || TrayModel.iconIsSymbolic(icon)
 
     Image {
       id: trayIconImage

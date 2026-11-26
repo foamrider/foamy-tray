@@ -131,7 +131,8 @@ function monochrome(item) {
 
 function warpConnectionIcon(item) {
   var icon = String(item && item.icon || "")
-  if (appKind(item) !== "warp") return icon
+  // A URL past ICON_URL_MAX is no icon the tray draws: not worth a regex.
+  if (icon.length > ICON_URL_MAX || appKind(item) !== "warp") return icon
   // WARP bakes a red badge into its attention PNGs. Render that badge separately
   // so tinting the white connection shape cannot erase the notification color.
   return icon.replace(/\/attention(_disconnected)?\.png(?=\?|$)/, function(match, disconnected) {
@@ -181,6 +182,16 @@ function menuIcon(source, hasThemeIcon) {
   return THEME_ICON_NAME.test(name) && hasThemeIcon(name) ? "image://icon/" + name : ""
 }
 
+// Symbolic icons ship a fixed fill (often near-white) that the host is meant
+// to recolor to its foreground; detect them by the freedesktop "-symbolic"
+// name suffix so they can be tinted instead of rendered as-is.
+function iconIsSymbolic(icon) {
+  var url = String(icon === undefined || icon === null ? "" : icon)
+  if (url.length > ICON_URL_MAX)
+    return false
+  return url.split("?")[0].slice(-9) === "-symbolic"
+}
+
 // The file a tray icon names by its absolute path, or "". Quickshell hands
 // it over as "image://icon/<path>", with "?path=<IconThemePath>" when the
 // app sets one. The bar drops that suffix, so Quickshell opens <path>
@@ -191,8 +202,13 @@ function menuIcon(source, hasThemeIcon) {
 // URL must give Quickshell the same path back, so only plain characters
 // (those of THEME_ICON_NAME) pass, with no empty part. At most 1024
 // characters in 24 parts keep the check's command short, as it names every
-// folder above the file (iconFilePaths); WARP's path has 75 in 9.
+// folder above the file (iconFilePaths); WARP's path has 75 in 9. Nothing
+// under /sys, /proc or /dev: their files are kernel attributes and devices
+// owned by root, and reading one can block or wake a device (sysfs reports
+// such a file as 4096 bytes). Links and ".." are refused, so the first
+// part tells.
 var ICON_FILE_PART = /^[A-Za-z0-9._+@-]{1,255}$/
+var KERNEL_FOLDERS = ["sys", "proc", "dev"]
 
 function iconFile(source) {
   var url = String(source === undefined || source === null ? "" : source)
@@ -205,7 +221,7 @@ function iconFile(source) {
   if (path.length > 1024)
     return ""
   var parts = path.split("/").slice(1)
-  if (parts.length > 24)
+  if (parts.length > 24 || KERNEL_FOLDERS.indexOf(parts[0]) >= 0)
     return ""
   for (var i = 0; i < parts.length; i++) {
     if (!ICON_FILE_PART.test(parts[i]) || parts[i] === "." || parts[i] === "..")
@@ -410,6 +426,7 @@ if (typeof module !== "undefined") {
     warpConnectionIcon: warpConnectionIcon,
     tooltipText: tooltipText,
     menuIcon: menuIcon,
+    iconIsSymbolic: iconIsSymbolic,
     iconFile: iconFile,
     ICON_FILE_BYTES: ICON_FILE_BYTES,
     ICON_URL_MAX: ICON_URL_MAX,
