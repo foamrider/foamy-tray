@@ -34,7 +34,6 @@ Tray.qml: unqualified: Unqualified access | onDismiss: root.close()
 Tray.qml: unqualified: Unqualified access | onEntered: if (root.bar)
 Tray.qml: unqualified: Unqualified access | onExited: if (root.bar)
 Tray.qml: unqualified: Unqualified access | pointerSettling: root.menuLevelSettling
-Tray.qml: unqualified: Unqualified access | readonly property bool recolor: monochrome || root.iconIsSymbolic(icon)
 Tray.qml: unqualified: Unqualified access | readonly property string replacementGlyph: TrayModel.replacementGlyph(modelData, root.setting("glyphs", null))
 Tray.qml: unqualified: Unqualified access | root.bar.hideTooltip(trayItemRoot)
 Tray.qml: unqualified: Unqualified access | root.bar.showTooltip(trayItemRoot, root.trayTooltip(modelData))

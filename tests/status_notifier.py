@@ -1,4 +1,4 @@
-"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, three without.
+"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, five without.
 
 Runs only on the private bus that tests/runtime.py gets from the foamy-kit
 harness; it refuses to start on any other bus.
@@ -9,16 +9,23 @@ Line 1 of the status file is the first app's status (Passive/Active/
 NeedsAttention), line 2 the second app's, line 3 a Spotify-like app's that
 hides to the tray, line 4 an app without a DBusMenu, line 5 a Steam-like app
 that the tray draws as a glyph, line 6 an app whose tray icon names a file by
-its path, line 7 an app whose tray icon is a file in its own icon directory
-(Passive when missing).
+its path, line 7 an app whose tray icon is a file in its own icon directory,
+line 8 a WARP-like app whose tray icon is a file that the line names after
+the status, relative to the home ("Active root-icons/connected.png"; a third
+word "swap" first replaces root-icons/swap.png by a FIFO, and "no-timeout"
+puts a timeout that cannot start on the shell's PATH until a line without
+it), line 9 a WARP app whose line may name its file the same way (Passive
+when missing).
 Menu clicks are appended to the events file as "<item path> <menu id> <event>",
-item method calls as "<item path> - <method>", and an open of the icon file of
-the Steam-like app or of the last two apps as "<item path> - icon opened".
+item method calls as "<item path> - <method>", an open of a watched icon file
+as "<owner> - icon opened" and the swap as "swapped swap.png".
 """
 
 import os
+import struct
 import sys
 import threading
+import zlib
 from pathlib import Path
 
 import dbus
@@ -52,7 +59,24 @@ for fifo in ("fifo.png", "foamy-fifo"):
 GLYPH_ICON = FIFOS / "glyph-icon.png"
 PATH_ICON = FIFOS / "path-icon.png"
 DIR_ICON = FIFOS / "foamy-dir-icon"
-WATCHED_ICONS = {GLYPH_ICON: "/org/foamy/Steam", PATH_ICON: "/org/foamy/PathIcon", DIR_ICON: "/org/foamy/DirIcon"}
+# The WARP-like app's icons, named by their path as WARP names its own: in
+# a folder of the home that the user owns, and in ROOT_ICONS, which
+# tests/runtime.py's stand-in for stat shows as owned by root, as a
+# package's folder under /usr is. scaled.png is a PNG whose @2x name, which
+# Qt also opens on a screen scaled above 1, is a FIFO.
+HOME = Path(os.environ["HOME"])
+USER_ICONS = HOME / "tray-icons"
+USER_ICONS.mkdir(exist_ok=True)
+ROOT_ICONS = Path(os.environ["FOAMY_TRAY_ROOT_ICONS"])
+ROOT_ICONS.mkdir(exist_ok=True)
+SCALED_ICON_2X = ROOT_ICONS / "scaled@2x.png"
+SWAP_ICON = ROOT_ICONS / "swap.png"
+WATCHED_ICONS = {
+    GLYPH_ICON: "/org/foamy/Steam",
+    PATH_ICON: "/org/foamy/PathIcon",
+    DIR_ICON: "/org/foamy/DirIcon",
+    SCALED_ICON_2X: "/org/foamy/FileIcon/scaled@2x.png",
+}
 for icon in WATCHED_ICONS:
     if not icon.exists():
         os.mkfifo(icon)
@@ -72,6 +96,64 @@ def watch_icon(fifo, owner):
 
 # tests/runtime.py's theme icon, sent again as a menu entry's icon-data.
 THEME_PNG = Path(os.environ["XDG_DATA_HOME"]) / "icons/hicolor/16x16/apps/foamy-theme-icon.png"
+
+
+def padded_png(png, size):
+    """`png` grown to `size` bytes by a text chunk before its end; it still decodes."""
+    data = b"Comment\0" + b" " * (size - len(png) - 12 - 8)
+    chunk = struct.pack(">I", len(data)) + b"tEXt" + data + struct.pack(">I", zlib.crc32(b"tEXt" + data))
+    return png[:-12] + chunk + png[-12:]
+
+
+# The WARP-like app's regular icons, a folder named like one, and a PNG one
+# byte over the tray's limit (TrayModel.ICON_FILE_BYTES, 262144 bytes). The
+# stand-in for stat acts on a "held-", "kill-" or "flood-" file by its name
+# (tests/runtime.py).
+(USER_ICONS / "disconnected.png").write_bytes(THEME_PNG.read_bytes())
+for name in (
+    "disconnected.png",
+    "connected.png",
+    "scaled.png",
+    "swap.png",
+    "turn-b.png",
+    "nostart-1.png",
+    "next-1.png",
+    "held-1.png",
+    "held-forever.png",
+    "held-a1.png",
+    "held-a2.png",
+    "kill-1.png",
+    "flood-1.png",
+):
+    (ROOT_ICONS / name).write_bytes(THEME_PNG.read_bytes())
+(ROOT_ICONS / "folder.png").mkdir(exist_ok=True)
+(ROOT_ICONS / "large.png").write_bytes(padded_png(THEME_PNG.read_bytes(), 262144 + 1))
+# A symlink to a PNG in the same folder: where it points can change.
+if not (ROOT_ICONS / "link.png").is_symlink():
+    (ROOT_ICONS / "link.png").symlink_to("disconnected.png")
+
+
+def swap_for_fifo():
+    """Replace swap.png, which the tray has drawn, by a watched FIFO."""
+    fifo = SWAP_ICON.with_suffix(".fifo")
+    os.mkfifo(fifo)
+    fifo.replace(SWAP_ICON)
+    threading.Thread(target=watch_icon, args=(SWAP_ICON, "/org/foamy/FileIcon/swap.png"), daemon=True).start()
+    with events_file.open("a") as out:
+        out.write("swapped swap.png\n")
+
+
+# A timeout ahead of the real one on the shell's PATH that cannot start:
+# its interpreter does not exist, so the tray's check fails to start.
+BROKEN_TIMEOUT = Path(os.environ["FOAMY_TRAY_BIN"]) / "timeout"
+
+
+def break_timeout(broken):
+    if broken and not BROKEN_TIMEOUT.exists():
+        BROKEN_TIMEOUT.write_text("#!/nonexistent/interpreter\n")
+        BROKEN_TIMEOUT.chmod(0o755)
+    elif not broken and BROKEN_TIMEOUT.exists():
+        BROKEN_TIMEOUT.unlink()
 
 
 class Menu(dbus.service.Object):
@@ -163,7 +245,20 @@ class Menu(dbus.service.Object):
 
 
 class Item(dbus.service.Object):
-    def __init__(self, path, item_id, title, line, menu, tooltip="", icon_name="", icon_theme_path=""):
+    def __init__(
+        self,
+        path,
+        item_id,
+        title,
+        line,
+        menu,
+        tooltip="",
+        icon_name="",
+        icon_theme_path="",
+        pixmap=True,
+        icon_dir=None,
+        commands=False,
+    ):
         super().__init__(bus, path)
         self.path = path
         self.item_id = item_id
@@ -171,6 +266,12 @@ class Item(dbus.service.Object):
         self.tooltip = tooltip
         self.icon_name = icon_name
         self.icon_theme_path = icon_theme_path
+        # False for an app that sends no in-memory icon (an empty IconPixmap).
+        self.pixmap = pixmap
+        # Where the file lives that the status line names after the status.
+        self.icon_dir = icon_dir
+        # The app whose line also carries "swap" and "no-timeout".
+        self.commands = commands
         self.line = line
         # The item's exported Menu, or None for an app without a DBusMenu.
         self.menu_path = menu.path if menu else None
@@ -185,7 +286,7 @@ class Item(dbus.service.Object):
             "Title": self.title,
             "Status": self.status,
             "IconName": self.icon_name,
-            "IconPixmap": PIXMAP,
+            "IconPixmap": PIXMAP if self.pixmap else dbus.Array([], signature="(iiay)"),
             "ItemIsMenu": False,
             "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), self.tooltip, ""), signature="sa(iiay)ss"),
         }
@@ -221,6 +322,10 @@ class Item(dbus.service.Object):
     def NewStatus(self, status):
         pass
 
+    @dbus.service.signal(SNI, signature="")
+    def NewIcon(self):
+        pass
+
     def poll(self):
         if not self.registered:
             try:
@@ -230,7 +335,17 @@ class Item(dbus.service.Object):
             except dbus.DBusException:
                 return True
         lines = status_file.read_text().split("\n") if status_file.exists() else []
-        status = (lines[self.line].strip() if len(lines) > self.line else "") or "Passive"
+        fields = lines[self.line].split() if len(lines) > self.line else []
+        status = fields[0] if fields else "Passive"
+        # Commands come first, so the check of the file named next meets
+        # them; the icon changes before the status, so the app shows with it.
+        if self.commands:
+            break_timeout(fields[2:3] == ["no-timeout"])
+            if fields[2:3] == ["swap"] and not SWAP_ICON.is_fifo():
+                swap_for_fifo()
+        if self.icon_dir and len(fields) > 1 and str(self.icon_dir / fields[1]) != self.icon_name:
+            self.icon_name = str(self.icon_dir / fields[1])
+            self.NewIcon()
         if status != self.status:
             self.status = status
             self.NewStatus(status)
@@ -312,6 +427,31 @@ items = [
         None,
         icon_name=DIR_ICON.name,
         icon_theme_path=str(FIFOS),
+    ),
+    # Like Cloudflare WARP on a real session: its tray icon is only the path
+    # of a file (no IconThemePath, no IconPixmap), and it switches files.
+    Item(
+        "/org/foamy/FileIcon",
+        "foamy-file-icon",
+        "File icon app",
+        7,
+        None,
+        icon_name=str(USER_ICONS / "disconnected.png"),
+        pixmap=False,
+        icon_dir=HOME,
+        commands=True,
+    ),
+    # A WARP app (matched by its title): the tray shows connected.png in
+    # place of its attention icon, which has no file here.
+    Item(
+        "/org/foamy/Warp",
+        "foamy-warp",
+        "warp-taskbar",
+        8,
+        None,
+        icon_name=str(ROOT_ICONS / "attention.png"),
+        pixmap=False,
+        icon_dir=HOME,
     ),
 ]
 for icon, owner in WATCHED_ICONS.items():

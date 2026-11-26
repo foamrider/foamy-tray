@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Unit tests for TrayModel.js: app matching (id, then title, never tooltip),
-// WARP icon handling, hidden menu rows, cursor stops and Tab between menus.
+// WARP icon handling, the check of tray icon files, hidden menu rows, cursor
+// stops and Tab between menus.
 "use strict"
 const assert = require("node:assert/strict")
 const path = require("node:path")
@@ -69,6 +70,9 @@ test("WARP attention icons drop the baked-in badge", () => {
   assert.equal(Model.warpConnectionIcon(plain), "/a/connected.png")
   // Other apps keep their icon untouched, even one named attention.png.
   assert.equal(Model.warpConnectionIcon({ id: "other", title: "warpaint", icon: "/a/attention.png" }), "/a/attention.png")
+  // So does an icon URL past the bound the tray reads (Model.ICON_URL_MAX).
+  const huge = Object.assign({}, warp, { icon: "/" + "a".repeat(Model.ICON_URL_MAX) + "/attention.png" })
+  assert.equal(Model.warpConnectionIcon(huge), huge.icon)
 })
 
 const rows = [
@@ -243,6 +247,182 @@ test("menu icons keep in-memory images and names the icon theme has", () => {
     assert.equal(Model.menuIcon(source, hasThemeIcon), expected, JSON.stringify(source))
   // The theme is only asked about plain names, never a path.
   assert.ok(asked.every((name) => /^[A-Za-z0-9][A-Za-z0-9._+@-]*$/.test(name) && name.length <= 255), JSON.stringify(asked))
+})
+
+test("a tray icon named by an absolute path is a file the bar can check exactly", () => {
+  const cases = [
+    // [Quickshell's source, the file the bar checks and opens]
+    // WARP on a real session: an IconName path, no IconThemePath.
+    ["image://icon//usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/disconnected.png", "/usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/disconnected.png"],
+    // The app's icon directory is dropped: Quickshell then opens the path alone.
+    ["image://icon//opt/app/icon.png?path=/opt/app/icons", "/opt/app/icon.png"],
+    ["image://icon//home/u/.local/share/app/tray_icon-2+@x.svg", "/home/u/.local/share/app/tray_icon-2+@x.svg"],
+    ["image://icon//a/" + "b".repeat(255), "/a/" + "b".repeat(255)],
+    ["image://icon//a/" + "b".repeat(256), ""],
+    // At most 1024 characters in 24 parts.
+    ["image://icon/" + ("/" + "a".repeat(255)).repeat(4), ("/" + "a".repeat(255)).repeat(4)],
+    ["image://icon/" + ("/" + "a".repeat(204)).repeat(5), ""],
+    ["image://icon/" + "/a".repeat(24), "/a".repeat(24)],
+    ["image://icon/" + "/a".repeat(25), ""],
+    // Kernel attributes and devices: reading one can block or wake a device.
+    ["image://icon//sys/power/wakeup_count", ""],
+    ["image://icon//sys/class/hwmon/hwmon0/temp1_input", ""],
+    ["image://icon//proc/bus/pci/00/00.0", ""],
+    ["image://icon//dev/shm/icon.png", ""],
+    ["image://icon//sys", ""],
+    // Only as the first part: other folders may have these names.
+    ["image://icon//usr/share/sys/icon.png", "/usr/share/sys/icon.png"],
+    ["image://icon//system/icon.png", "/system/icon.png"],
+    ["image://icon//devices/icon.png", "/devices/icon.png"],
+    // Theme names, the app's icon directory and in-memory images: no file to check.
+    ["image://icon/document-open", ""],
+    ["image://icon/foamy-dir-icon?path=/tmp/icons", ""],
+    ["image://qspixmap/4", ""],
+    ["image://qsimage/12/3", ""],
+    // Qt drops "." and ".." before it opens a path; the kernel follows a symlink first.
+    ["image://icon//tmp/link/../icon.png", ""],
+    ["image://icon//tmp/./icon.png", ""],
+    ["image://icon//tmp/icons/..", ""],
+    // An empty part, or a character the image URL could change on the way.
+    ["image://icon///tmp/icon.png", ""],
+    ["image://icon//tmp/icons/", ""],
+    ["image://icon//", ""],
+    ["image://icon//tmp/my icon.png", ""],
+    ["image://icon//tmp/%2e%2e/icon.png", ""],
+    ["image://icon//tmp/icon.png#x", ""],
+    ["image://icon//tmp/icon.png?fallback=x", ""],
+    ["image://icon//tmp/ikon-ø.png", ""],
+    ["image://icon//tmp/a\nb.png", ""],
+    ["file:///tmp/icon.png", ""],
+    ["/tmp/icon.png", ""],
+    ["", ""],
+    [undefined, ""],
+    [null, ""]
+  ]
+  for (const [source, expected] of cases)
+    assert.equal(Model.iconFile(source), expected, JSON.stringify(source))
+})
+
+test("a huge icon URL is refused before any work on it", () => {
+  // An app's IconName can be megabytes long, and the tray reads its icons
+  // on the shell's UI thread. Split up, these 16 million characters took
+  // about 250 ms here.
+  const huge = "image://icon/" + "/?".repeat(8e6)
+  const started = Date.now()
+  assert.equal(Model.iconFile(huge), "")
+  assert.equal(Model.menuIcon(huge, () => true), "")
+  assert.equal(Model.iconIsSymbolic(huge + "-symbolic"), false)
+  assert.ok(Date.now() - started < 50, `took ${Date.now() - started} ms`)
+  // Up to the bound, a URL is read as before.
+  const atBound = "image://icon/document-open?path=/" + "a".repeat(Model.ICON_URL_MAX - "image://icon/document-open?path=/".length)
+  assert.equal(atBound.length, Model.ICON_URL_MAX)
+  assert.equal(Model.menuIcon(atBound, () => true), "image://icon/document-open")
+  assert.equal(Model.menuIcon(atBound + "a", () => true), "")
+  const symbolic = "image://icon/" + "a".repeat(Model.ICON_URL_MAX - "image://icon/".length - "-symbolic".length) + "-symbolic"
+  assert.equal(symbolic.length, Model.ICON_URL_MAX)
+  assert.equal(Model.iconIsSymbolic(symbolic), true)
+  assert.equal(Model.iconIsSymbolic("a" + symbolic), false)
+  assert.equal(Model.iconIsSymbolic("image://icon/list-add-symbolic?fallback=list-add"), true)
+  assert.equal(Model.iconIsSymbolic("image://icon/list-add"), false)
+})
+
+test("the check keeps all that stat prints for a path the bar takes", () => {
+  // The worst path within the bounds: 24 parts in 1024 characters, the only
+  // dot at the start of the first folder, so each @Nx name has 23 folders
+  // of its own, and the widest fields stat prints.
+  const path = "/" + ["." + "a".repeat(254), "b".repeat(255), "b".repeat(255), "b".repeat(215), ...Array(20).fill("b")].join("/")
+  assert.equal(path.length, 1024)
+  assert.equal(Model.iconFile("image://icon/" + path), path)
+  const command = Model.iconFileCommand(path)
+  const paths = command.slice(command.indexOf("--") + 1)
+  const output = paths.map((name) => "ffffffff 4294967295 99999999999999999999 " + name + "\n").join("")
+  assert.ok(paths.length === 217 && output.length <= Model.ICON_FILE_OUTPUT_LIMIT, `${paths.length} paths, ${output.length} characters`)
+})
+
+test("the check stats the file, the @Nx files Qt opens beside it and every folder above them", () => {
+  // Quickshell 0.3.2 with Qt 6.12 at scale 2 opened dir@2x.d/icon for
+  // dir.d/icon and button@2x.9.png for button.9.png.
+  const checked = (path) => {
+    const command = Model.iconFileCommand(path)
+    return command.slice(command.indexOf("--") + 1).sort()
+  }
+  const scaled = (before, after) => [2, 3, 4, 5, 6, 7, 8, 9].map((n) => before + "@" + n + "x" + after)
+  assert.deepEqual(checked("/a/icon.png"), ["/", "/a", "/a/icon.png", ...scaled("/a/icon", ".png")].sort())
+  assert.deepEqual(checked("/a.d/icon"), ["/", "/a.d", "/a.d/icon", ...scaled("/a", ".d"), ...scaled("/a", ".d/icon")].sort())
+  assert.deepEqual(checked("/a/icon"), ["/", "/a", "/a/icon", ...scaled("/a/icon", "")].sort())
+  assert.deepEqual(checked("/a/button.9.png"), ["/", "/a", "/a/button.9.png", ...scaled("/a/button", ".9.png")].sort())
+})
+
+test("only a file that root alone can change, in folders that root alone can change, may be opened", () => {
+  const path = "/usr/lib/app/icons/connected.png"
+  const folders = ["/usr/lib/app/icons", "/usr/lib/app", "/usr/lib", "/usr", "/"]
+  const at2x = "/usr/lib/app/icons/connected@2x.png"
+  const at9x = "/usr/lib/app/icons/connected@9x.png"
+  const limit = Model.ICON_FILE_BYTES
+  // stat's line for a path it found: the type and mode in hex, the owner's
+  // uid, the size and the path.
+  const line = (mode, uid, size, name) => mode + " " + uid + " " + size + " " + name + "\n"
+  // WARP's icon on a real session: a 0644 file and 0755 folders (0555 for
+  // "/"), all owned by root. `changes` replaces or (null) drops a line.
+  const chain = (changes) => {
+    const lines = { [path]: line("81a4", 0, 626, path) }
+    for (const folder of folders)
+      lines[folder] = line(folder === "/" ? "416d" : "41ed", 0, 4096, folder)
+    Object.assign(lines, changes || {})
+    return Object.values(lines).filter((value) => value !== null).join("")
+  }
+  const cases = [
+    // [the check's output, whether the bar may open the file]
+    [chain(), true],
+    [chain({ [path]: line("81a4", 0, 1, path) }), true],
+    [chain({ [path]: line("81a4", 0, limit, path) }), true],
+    [chain({ [path]: line("81a4", 0, limit + 1, path) }), false],
+    [chain({ [path]: line("81a4", 0, "99999999999999999999", path) }), false],
+    // An empty file draws nothing, and a pseudo-file that blocks on read
+    // (a tracing pipe) reports no size either.
+    [chain({ [path]: line("81a4", 0, 0, path) }), false],
+    // A file a user owns, that a group or others may write, that others
+    // may not read, or that is no regular file.
+    [chain({ [path]: line("81a4", 1000, 626, path) }), false],
+    [chain({ [path]: line("81b4", 0, 626, path) }), false],
+    [chain({ [path]: line("81a6", 0, 626, path) }), false],
+    [chain({ [path]: line("8180", 0, 626, path) }), false],
+    [chain({ [path]: line("41ed", 0, 40, path) }), false],
+    [chain({ [path]: line("11a4", 0, 0, path) }), false],
+    [chain({ [path]: line("a1ff", 0, 20, path) }), false],
+    [chain({ [path]: line("21b6", 0, 0, path) }), false],
+    // A folder a user owns, that others may write (as /tmp), that a group
+    // may write, that is a symlink, or that is missing.
+    [chain({ "/usr/lib/app": line("41ed", 1000, 4096, "/usr/lib/app") }), false],
+    [chain({ "/usr/lib/app": line("43ff", 0, 4096, "/usr/lib/app") }), false],
+    [chain({ "/usr/lib": line("41fd", 0, 4096, "/usr/lib") }), false],
+    [chain({ "/usr/lib/app/icons": line("a1ff", 0, 20, "/usr/lib/app/icons") }), false],
+    [chain({ "/usr": null }), false],
+    [chain({ [path]: null }), false],
+    // Its @Nx names: none (the usual case), files that root alone can
+    // change, or anything else.
+    [chain() + line("81a4", 0, 2048, at2x), true],
+    [chain() + line("81a4", 0, 2048, at9x), true],
+    [chain() + line("81a4", 1000, 2048, at2x), false],
+    [chain() + line("11a4", 0, 0, at2x), false],
+    [chain() + line("81a4", 0, limit + 1, at9x), false],
+    // A line that names another path, repeats one or doesn't parse.
+    [chain() + line("81a4", 0, 626, "/usr/lib/app/icons/other.png"), false],
+    [chain() + line("81a4", 0, 626, path), false],
+    [chain() + "stat: cannot statx\n", false],
+    [chain().trim(), true],
+    ["", false],
+    [undefined, false]
+  ]
+  for (const [output, expected] of cases)
+    assert.equal(Model.iconFileSafe(path, output), expected, JSON.stringify(output))
+  // A dot in a folder name puts the @Nx names in other folders: those must
+  // be root's too when they exist.
+  const dotted = "/usr/lib/app.d/icon"
+  const dottedChain = line("81a4", 0, 626, dotted) + ["/usr/lib/app.d", "/usr/lib", "/usr"].map((folder) => line("41ed", 0, 4096, folder)).join("") + line("416d", 0, 4096, "/")
+  assert.equal(Model.iconFileSafe(dotted, dottedChain), true)
+  assert.equal(Model.iconFileSafe(dotted, dottedChain + line("41ed", 0, 4096, "/usr/lib/app@2x.d")), true)
+  assert.equal(Model.iconFileSafe(dotted, dottedChain + line("41ed", 1000, 4096, "/usr/lib/app@2x.d")), false)
 })
 
 console.log("RESULT: " + passed + " tray model tests passed")
