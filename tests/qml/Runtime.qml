@@ -13,7 +13,7 @@ import "plugin/TrayModel.js" as TrayModel
 import "plugin/kit/FoamyText.js" as FoamyText
 
 // Offscreen integration test, run by tests/runtime.py: the host's real
-// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and seven synthetic apps on a
+// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and nine synthetic apps on a
 // private D-Bus session supply tray items and DBusMenus. Covers the
 // tray-section hooks (sectionHost, sectionEdge, sectionShown, tray layout,
 // drag drop target), passive items, the open-panel mark, real mouse
@@ -21,8 +21,10 @@ import "plugin/kit/FoamyText.js" as FoamyText
 // keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
 // activation and reset on close, real mouse clicks on a submenu row and an
 // entry, an app without a DBusMenu, an app drawn as a glyph whose icon
-// names a FIFO, and apps whose tray icons name FIFOs by path and in their
-// own icon directory.
+// names a FIFO, apps whose tray icons name FIFOs by path and in their
+// own icon directory, a WARP-like app whose tray icon is a file named by
+// its path (a regular PNG, another one, a folder, a file over the size
+// limit, a PNG with a FIFO at its @2x name), and WARP's attention icon.
 ShellRoot {
   id: test
   property int checks: 0
@@ -251,6 +253,51 @@ ShellRoot {
     events.reload()
     events.waitForJob()
     return events.text()
+  }
+  // Icon files of the run: the fixture's FIFOs beside the events file, and
+  // the WARP-like app's icons in the run's home (tests/status_notifier.py).
+  function fifoIcon(name) {
+    return Quickshell.env("FOAMY_TRAY_EVENTS").replace(/[^/]*$/, "") + "fifo-icons/" + name
+  }
+  function homeIcon(name) {
+    return Quickshell.env("HOME") + "/tray-icons/" + name
+  }
+  // The status lines of the first `count` apps, all active, and the
+  // WARP-like app's line naming its icon file `name`.
+  function activeApps(count, name) {
+    return "Active\n".repeat(count) + "Active " + name + "\n"
+  }
+  // The Image in a tray icon, also when it is hidden as the source of its
+  // recoloured copy (WARP).
+  function iconImage(item) {
+    if (item.sourceSize !== undefined && item.fillMode !== undefined)
+      return item
+    for (var i = 0; i < item.children.length; i++) {
+      var found = iconImage(item.children[i])
+      if (found)
+        return found
+    }
+    return null
+  }
+  // What the tray does with the WARP-like app's icon file: the Image's
+  // source and status, and the check's answer for `name`.
+  function fileIconState(t, name) {
+    var anchor = t.trayAnchor(appIndex(t, "foamy-file-icon"))
+    var image = anchor ? iconImage(anchor) : null
+    return image ? "source " + image.source + ", status " + image.status + ", answer " + t.iconFileAnswers[homeIcon(name)] : "no icon"
+  }
+  // The WARP-like app's icon shows the file `name` from its home.
+  function fileIconShows(t, name) {
+    var anchor = t.trayAnchor(appIndex(t, "foamy-file-icon"))
+    var image = anchor ? iconImage(anchor) : null
+    return !!image && image.visible && image.status === Image.Ready && String(image.source) === "image://icon/" + homeIcon(name)
+  }
+  // The tray has refused the WARP-like app's icon file `name`, and its
+  // slot is empty.
+  function fileIconRefused(t, name) {
+    var anchor = t.trayAnchor(appIndex(t, "foamy-file-icon"))
+    var image = anchor ? iconImage(anchor) : null
+    return t.iconFileAnswers[homeIcon(name)] === false && !!image && String(image.source) === ""
   }
   // Screenshots (tests/runtime.py --shots): the bar window and the menu card,
   // composed by the script at the card's anchor rect.
@@ -1147,9 +1194,11 @@ ShellRoot {
       status.setText("Active\nActive\nActive\nActive\nActive\nActive\nActive\n")
       break
     case 68:
+      // The tray checks a file named by its path before it opens it: wait
+      // for its answer, so that an open after it would be logged too.
       if (!test.settle(function () {
-        return !!t.trayAnchor(test.appIndex(t, "foamy-path-icon")) && !!t.trayAnchor(test.appIndex(t, "foamy-dir-icon"))
-      }, "two apps whose tray icons name files join the tray"))
+        return !!t.trayAnchor(test.appIndex(t, "foamy-path-icon")) && !!t.trayAnchor(test.appIndex(t, "foamy-dir-icon")) && t.iconFileAnswers[test.fifoIcon("path-icon.png")] !== undefined
+      }, "two apps whose tray icons name files join the tray, and the tray has checked the file named by its path"))
         break
       // As above, an open would be logged before the shell went on.
       var opened = ["/org/foamy/PathIcon", "/org/foamy/DirIcon"].filter(function (app) {
@@ -1160,6 +1209,70 @@ ShellRoot {
       test.check(drawn.length === 1 && drawn[0].status === Image.Ready, "an app's in-memory tray icon is still drawn: " + drawn.map(function (image) {
         return image.source + " status " + image.status
       }))
+      // A WARP-like app joins: its tray icon is only the path of a PNG in
+      // its home.
+      status.setText(test.activeApps(7, "disconnected.png"))
+      test.stage = 100
+      break
+    case 100:
+      if (!test.settle(function () {
+        return test.fileIconShows(t, "disconnected.png")
+      }, function () {
+        return "a tray icon named by the path of a regular file is drawn: " + test.fileIconState(t, "disconnected.png")
+      }))
+        break
+      // WARP switches between its connected and disconnected icons.
+      status.setText(test.activeApps(7, "connected.png"))
+      break
+    case 101:
+      if (!test.settle(function () {
+        return test.fileIconShows(t, "connected.png")
+      }, function () {
+        return "the tray icon follows the app to another file: " + test.fileIconState(t, "connected.png")
+      }))
+        break
+      status.setText(test.activeApps(7, "folder.png"))
+      break
+    case 102:
+      if (!test.settle(function () {
+        return test.fileIconRefused(t, "folder.png")
+      }, function () {
+        return "a tray icon that names a folder stays empty: " + test.fileIconState(t, "folder.png")
+      }))
+        break
+      status.setText(test.activeApps(7, "large.png"))
+      break
+    case 103:
+      if (!test.settle(function () {
+        return test.fileIconRefused(t, "large.png")
+      }, function () {
+        return "a tray icon file over " + TrayModel.ICON_FILE_BYTES + " bytes stays empty: " + test.fileIconState(t, "large.png")
+      }))
+        break
+      status.setText(test.activeApps(7, "scaled.png"))
+      break
+    case 104:
+      if (!test.settle(function () {
+        return test.fileIconRefused(t, "scaled.png")
+      }, function () {
+        return "a PNG whose @2x name is a FIFO stays empty, as Qt opens that name on a scaled screen: " + test.fileIconState(t, "scaled.png")
+      }))
+        break
+      test.check(test.eventLog().indexOf("/org/foamy/FileIcon - icon opened") === -1, "the FIFO at its @2x name is not opened")
+      // A WARP app joins whose icon is its attention icon.
+      status.setText(test.activeApps(7, "scaled.png") + "Active\n")
+      break
+    case 105:
+      if (!test.settle(function () {
+        var anchor = t.trayAnchor(test.appIndex(t, "foamy-warp"))
+        var image = anchor ? test.iconImage(anchor) : null
+        return !!image && image.status === Image.Ready && String(image.source) === "image://icon/" + test.homeIcon("connected.png")
+      }, function () {
+        var anchor = t.trayAnchor(test.appIndex(t, "foamy-warp"))
+        var image = anchor ? test.iconImage(anchor) : null
+        return "WARP's connection icon is drawn in place of its attention icon: " + (image ? image.source + " status " + image.status : "no icon")
+      }))
+        break
       test.finish()
       break
     }

@@ -2,6 +2,7 @@ import Quickshell
 import QtQuick
 import QtQuick.Effects
 import Quickshell.Hyprland
+import Quickshell.Io
 import Quickshell.Services.SystemTray
 import qs.Commons
 import qs.Commons as Commons
@@ -35,6 +36,86 @@ BarWidget {
     return item.status !== Status.Passive
   })
   readonly property int trayItemExtent: Style.bar.iconSlot
+
+  // The icon files the tray's apps name by an absolute path
+  // (TrayModel.iconFile), WARP's after its own mapping, as TrayItem names
+  // them. An app drawn as a glyph never loads its file; its check opens
+  // nothing either.
+  readonly property var iconFiles: trayItems.map(function (item) {
+    return TrayModel.iconFile(TrayModel.warpConnectionIcon(item))
+  }).filter(function (file, index, files) {
+    return file !== "" && files.indexOf(file) === index
+  })
+  // The check's answer for each of them: true when the bar may open the
+  // file (trayIconSource). An answer is kept while an app names its file,
+  // so icons the bar builds again don't wait; a file an app names anew is
+  // checked anew.
+  property var iconFileAnswers: ({})
+  // Where the next check starts in iconFiles, so that every app gets its
+  // turn while another one keeps changing its icon.
+  property int iconFileTurn: 0
+  onIconFilesChanged: checkIconFiles()
+  Component.onCompleted: checkIconFiles()
+
+  // Starts the check of the next file without an answer, one at a time.
+  function checkIconFiles() {
+    if (iconFileCheck.file !== "" || iconFileCheck.running)
+      return
+    var start = iconFileTurn < iconFiles.length ? iconFileTurn : 0
+    var file = iconFiles.slice(start).concat(iconFiles.slice(0, start)).find(function (named) {
+      return iconFileAnswers[named] === undefined
+    })
+    if (file === undefined)
+      return
+    iconFileTurn = iconFiles.indexOf(file) + 1
+    iconFileCheck.file = file
+    iconFileCheck.command = TrayModel.iconFileCommand(file)
+    iconFileCheck.running = true
+  }
+
+  // The one way a check ends: exited, or couldn't start (then Quickshell
+  // emits no exited(), only running -> false). stat exits 1 when a name has
+  // no file, as most @Nx names have none. Any other end (a check that timed
+  // out, was stopped or couldn't start) refuses the file and says so in the
+  // log. Only files the apps still name keep an answer.
+  function iconFileChecked(code, status, output) {
+    var file = iconFileCheck.file
+    if (file === "")
+      return
+    iconFileCheck.file = ""
+    var ran = status === 0 && (code === 0 || code === 1)
+    if (!ran)
+      console.warn("foamy.tray: the check of icon file " + file + " failed (" + (code < 0 ? "it did not start" : status !== 0 ? "stopped by signal " + code : "exit " + code) + "); its icon stays empty")
+    var safe = ran && TrayModel.iconFileSafe(file, output)
+    var answers = {}
+    iconFiles.forEach(function (named) {
+      if (named === file)
+        answers[named] = safe
+      else if (iconFileAnswers[named] !== undefined)
+        answers[named] = iconFileAnswers[named]
+    })
+    iconFileAnswers = answers
+  }
+
+  Process {
+    id: iconFileCheck
+    // The file this run checks; "" while no check runs.
+    property string file: ""
+    // stat prints one short line per name it is given (at most nine), so
+    // the output is bounded.
+    stdout: StdioCollector {
+      id: iconFileOutput
+    }
+    onExited: function (code, status) {
+      root.iconFileChecked(code, status, iconFileOutput.text)
+    }
+    onRunningChanged: {
+      if (running)
+        return
+      root.iconFileChecked(-1, 0, "")
+      Qt.callLater(root.checkIconFiles)
+    }
+  }
 
   // The bar parents its tray-section widgets here. Keep them alongside the
   // app icons, with no drawer.
@@ -203,14 +284,26 @@ BarWidget {
   // An app's icon can name a file: an absolute IconName, or a name the icon
   // theme lacks, which Quickshell then opens in the app's IconThemePath.
   // Quickshell 0.3.2 opens that file on the UI thread as the icon loads, and
-  // a FIFO there blocks the whole shell. So the bar takes what the menu takes
-  // (TrayModel.menuIcon): in-memory images and names the icon theme has. An
-  // app whose icon is only a file gets an empty slot that still takes
-  // clicks. Not covered: for an app that sets an overlay icon, Quickshell
-  // hands over its in-memory URL but makes the image from IconName and
-  // OverlayIconName, which the tray cannot see. The filter can go once
-  // Quickshell opens only regular files, without blocking.
+  // a FIFO there blocks the whole shell. So the bar takes what the menu
+  // takes (TrayModel.menuIcon), in-memory images and names the icon theme
+  // has, and a file named by its absolute path only once a check outside
+  // the shell (checkIconFiles) has found a regular file of at most
+  // TrayModel.ICON_FILE_BYTES, and such a file or none at each @Nx name Qt
+  // also opens on a scaled screen. Until the answer comes, and for any
+  // other file, the slot is empty and still takes clicks. A name only the
+  // app's icon directory has stays empty: for a name without a suffix, the
+  // usual kind there, Qt tries the name with each image format's suffix, so
+  // the file it opens can't be named beforehand. Not covered: a file
+  // replaced by a FIFO after its check (the answer is kept while the app
+  // names the file) is still opened; and for an app that sets an overlay
+  // icon, Quickshell hands over its in-memory URL but makes the image from
+  // IconName and OverlayIconName, which the tray cannot see. The check and
+  // the filter can go once Quickshell opens only regular files, without
+  // blocking.
   function trayIconSource(icon) {
+    var file = TrayModel.iconFile(icon)
+    if (file !== "")
+      return iconFileAnswers[file] === true ? "image://icon/" + file : ""
     return TrayModel.menuIcon(icon, function (name) {
       return Quickshell.hasThemeIcon(name)
     })

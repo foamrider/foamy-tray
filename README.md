@@ -32,15 +32,20 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   the tray, uses its **Show Spotify** menu entry. These apps are recognised by their tray item id or title (never
   by the tooltip, which apps change freely); every other app keeps its own
   icon and click behaviour.
-- Symbolic icons follow the bar foreground in light and dark themes.
-- Tray icons, like menu entry icons, are the app's in-memory images or icon
-  names from your icon themes. An app that names its icon by a file path,
-  or only in its own icon directory, gets an empty slot that still takes
-  clicks: opening a file the app chose could stall the shell. Quickshell
-  itself still opens such files for an app that sets an overlay icon. WARP
-  names its icons by path: its slot shows only a dot in the theme's urgent
-  colour while WARP has a notification. The `glyphs` setting can draw a
-  glyph in such a slot.
+- Symbolic icons and WARP's white icons follow the bar foreground in light
+  and dark themes. WARP keeps its connection-state shapes and shows its
+  notifications as a dot in the theme's urgent colour.
+- Tray icons are the app's in-memory images, icon names from your icon
+  themes, or files the app names by their full path, as WARP does. The
+  shell opens such a file only after a check in a separate process, which
+  does not open it, finds a regular file of at most 256 KiB, and at the
+  `@2x` … `@9x` names that Qt also loads on a scaled screen either no file
+  or such a file: opening a FIFO or a device file that an app chose could
+  stall the shell. Until the check answers, and for any other file, the
+  slot is empty but still takes clicks. So is the slot of an app that
+  names its icon only in its own icon directory. Quickshell itself still
+  opens such files for an app that sets an overlay icon. The `glyphs`
+  setting can draw a glyph in any slot.
 
 ### Menus
 
@@ -100,9 +105,9 @@ omarchy plugin validate .
 `tests/runtime.py` loads the host's real bar from the installed Omarchy 4.5
 shell (`/usr/share/omarchy/shell`; set `FOAMY_HOST_45` to use another tree)
 offscreen, in temporary HOME and XDG directories, with the bar's window
-swapped for an offscreen one. Seven synthetic
+swapped for an offscreen one. Nine synthetic
 apps on the harness's private D-Bus session provide tray items and
-menus (three have none), so the desktop's own tray is never seen or touched, and no host script
+menus (five have none), so the desktop's own tray is never seen or touched, and no host script
 runs. It checks the 4.5 tray-section hooks in all four bar positions, the
 mouse buttons and hover on an icon, the `glyphs` setting, the menu's
 keyboard model, mouse clicks on its rows, a menu that stays open, with its
@@ -114,7 +119,10 @@ data the tray must bound: an oversized tooltip, a multi-line menu label,
 a label with markup, menu and tray icons that name FIFOs (by path and
 through the app's icon directory) while in-memory tray icons are still
 drawn, the icon file of an app drawn as a glyph (a FIFO,
-never opened), an app whose icon goes away while its menu is
+never opened), a tray icon named by the path of a file in the app's
+home (a PNG is drawn and followed to another one; a folder, a file over
+256 KiB and a PNG with a FIFO at its `@2x` name stay empty), WARP's
+connection icon in place of its attention icon, an app whose icon goes away while its menu is
 open, and right-click on an app without a menu. `--shots DIR` saves screenshots.
 
 Test dependencies: `node`, `python`, `python-dbus`, `python-gobject`,

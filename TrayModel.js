@@ -160,7 +160,8 @@ function tooltipText(item) {
 // `hasThemeIcon(name)` finds in the icon theme (Quickshell's, which only
 // looks in the theme directories, the user's and the system's). The app's
 // ?path= fallback goes; a name the theme lacks would draw the provider's
-// "missing" tile, so it gets no icon either.
+// "missing" tile, so it gets no icon either. The bar also shows a tray
+// icon named by an absolute path, once it has checked the file (iconFile).
 var THEME_ICON_NAME = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,254}$/
 
 function menuIcon(source, hasThemeIcon) {
@@ -171,6 +172,95 @@ function menuIcon(source, hasThemeIcon) {
     return ""
   var name = url.slice("image://icon/".length).split("?")[0]
   return THEME_ICON_NAME.test(name) && hasThemeIcon(name) ? "image://icon/" + name : ""
+}
+
+// The file a tray icon names by its absolute path, or "". Quickshell hands
+// it over as "image://icon/<path>", with "?path=<IconThemePath>" when the
+// app sets one. The bar drops that suffix, so Quickshell opens <path>
+// itself (and the names of iconFileNames), never a file in that directory.
+// Only a path the check can name exactly as Qt opens it is taken: Qt drops
+// "." and ".." parts before it opens a path, where the kernel follows a
+// symlink before "..", so the check could see another file; and the image
+// URL must give Quickshell the same path back, so only plain characters
+// (those of THEME_ICON_NAME) pass, with no empty part. 4095 bytes is the
+// longest path Linux opens.
+var ICON_FILE_PART = /^[A-Za-z0-9._+@-]{1,255}$/
+
+function iconFile(source) {
+  var url = String(source === undefined || source === null ? "" : source)
+  if (url.indexOf("image://icon//") !== 0)
+    return ""
+  var path = url.slice("image://icon/".length)
+  var query = path.indexOf("?path=")
+  if (query >= 0)
+    path = path.slice(0, query)
+  if (path.length > 4095)
+    return ""
+  var parts = path.split("/").slice(1)
+  for (var i = 0; i < parts.length; i++) {
+    if (!ICON_FILE_PART.test(parts[i]) || parts[i] === "." || parts[i] === "..")
+      return ""
+  }
+  return path
+}
+
+// The files Qt opens for an icon file: the file and, on a screen scaled
+// above 1, the first of its @Nx names that exists (N from the scale rounded
+// up, at most 9, down to 2). Qt puts "@Nx" before the last dot of the whole
+// path, even a dot in a folder name, and before the ".9" of a ".9.png".
+// The check takes all eight, whatever the scale, as screens come and go.
+function iconFileNames(path) {
+  var dot = path.lastIndexOf(".")
+  if (dot < 0)
+    dot = path.length
+  else if (dot >= 2 && path.slice(dot - 2, dot) === ".9")
+    dot -= 2
+  var names = [path]
+  for (var n = 2; n <= 9; n++)
+    names.push(path.slice(0, dot) + "@" + n + "x" + path.slice(dot))
+  return names
+}
+
+// The largest icon file the bar opens, in bytes. Quickshell reads and
+// decodes the whole file on the shell's UI thread as the icon loads, for an
+// icon drawn about 12 px wide. WARP's PNGs are under 1 KB, and of 33,117
+// theme and app icons on an Omarchy system only five, of 512 and 1024 px,
+// are larger.
+var ICON_FILE_BYTES = 262144
+
+// The check of an icon file before the bar opens it, run outside the shell:
+// stat follows symlinks as Qt does but never opens a file, so a FIFO or a
+// device can't hold it. It prints a line per name it finds: the mode in
+// hex, the size and the name (locale-free). timeout bounds the run: TERM
+// at 5 s, KILL a second later.
+function iconFileCommand(path) {
+  return ["timeout", "--kill-after=1s", "5s", "stat", "--dereference", "--format=%f %s %n", "--"].concat(iconFileNames(path))
+}
+
+// Whether the check's output lets the bar open `path`: it is a regular
+// file of 1 to ICON_FILE_BYTES bytes, and so is each of its @Nx names that
+// exists. A name stat did not find has no line, and Qt, which tests it the
+// same way, doesn't open it either. A line that doesn't parse, or names a
+// file the check wasn't asked about, refuses the icon.
+var ICON_FILE_LINE = /^([0-9a-f]{1,8}) ([0-9]{1,20}) (\/.*)$/
+
+function iconFileSafe(path, output) {
+  var names = iconFileNames(path)
+  var regular = {}
+  var lines = String(output === undefined || output === null ? "" : output).split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    if (lines[i] === "")
+      continue
+    var line = ICON_FILE_LINE.exec(lines[i])
+    if (!line || names.indexOf(line[3]) < 0 || regular[line[3]] !== undefined)
+      return false
+    var size = Number(line[2])
+    // S_IFMT and S_IFREG: the file type bits of the mode.
+    regular[line[3]] = (parseInt(line[1], 16) & 0xf000) === 0x8000 && size > 0 && size <= ICON_FILE_BYTES
+  }
+  return regular[path] === true && Object.keys(regular).every(function (name) {
+    return regular[name]
+  })
 }
 
 // A menu entry's label on one line. Labels come from the app and may hold
@@ -261,6 +351,10 @@ if (typeof module !== "undefined") {
     warpConnectionIcon: warpConnectionIcon,
     tooltipText: tooltipText,
     menuIcon: menuIcon,
+    iconFile: iconFile,
+    ICON_FILE_BYTES: ICON_FILE_BYTES,
+    iconFileCommand: iconFileCommand,
+    iconFileSafe: iconFileSafe,
     menuLabel: menuLabel,
     hiddenRows: hiddenRows,
     cursorStops: cursorStops,

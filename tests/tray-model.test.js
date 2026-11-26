@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Unit tests for TrayModel.js: app matching (id, then title, never tooltip),
-// WARP icon handling, hidden menu rows, cursor stops and Tab between menus.
+// WARP icon handling, the check of tray icon files, hidden menu rows, cursor
+// stops and Tab between menus.
 "use strict"
 const assert = require("node:assert/strict")
 const path = require("node:path")
@@ -243,6 +244,103 @@ test("menu icons keep in-memory images and names the icon theme has", () => {
     assert.equal(Model.menuIcon(source, hasThemeIcon), expected, JSON.stringify(source))
   // The theme is only asked about plain names, never a path.
   assert.ok(asked.every((name) => /^[A-Za-z0-9][A-Za-z0-9._+@-]*$/.test(name) && name.length <= 255), JSON.stringify(asked))
+})
+
+test("a tray icon named by an absolute path is a file the bar can check exactly", () => {
+  const cases = [
+    // [Quickshell's source, the file the bar checks and opens]
+    // WARP on a real session: an IconName path, no IconThemePath.
+    ["image://icon//usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/disconnected.png", "/usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/disconnected.png"],
+    // The app's icon directory is dropped: Quickshell then opens the path alone.
+    ["image://icon//opt/app/icon.png?path=/opt/app/icons", "/opt/app/icon.png"],
+    ["image://icon//home/u/.local/share/app/tray_icon-2+@x.svg", "/home/u/.local/share/app/tray_icon-2+@x.svg"],
+    ["image://icon//a/" + "b".repeat(255), "/a/" + "b".repeat(255)],
+    ["image://icon//a/" + "b".repeat(256), ""],
+    ["image://icon/" + "/abcd".repeat(819), "/abcd".repeat(819)],
+    ["image://icon/" + "/abcd".repeat(819) + "e", ""],
+    // Theme names, the app's icon directory and in-memory images: no file to check.
+    ["image://icon/document-open", ""],
+    ["image://icon/foamy-dir-icon?path=/tmp/icons", ""],
+    ["image://qspixmap/4", ""],
+    ["image://qsimage/12/3", ""],
+    // Qt drops "." and ".." before it opens a path; the kernel follows a symlink first.
+    ["image://icon//tmp/link/../icon.png", ""],
+    ["image://icon//tmp/./icon.png", ""],
+    ["image://icon//tmp/icons/..", ""],
+    // An empty part, or a character the image URL could change on the way.
+    ["image://icon///tmp/icon.png", ""],
+    ["image://icon//tmp/icons/", ""],
+    ["image://icon//", ""],
+    ["image://icon//tmp/my icon.png", ""],
+    ["image://icon//tmp/%2e%2e/icon.png", ""],
+    ["image://icon//tmp/icon.png#x", ""],
+    ["image://icon//tmp/icon.png?fallback=x", ""],
+    ["image://icon//tmp/ikon-ø.png", ""],
+    ["image://icon//tmp/a\nb.png", ""],
+    ["file:///tmp/icon.png", ""],
+    ["/tmp/icon.png", ""],
+    ["", ""],
+    [undefined, ""],
+    [null, ""]
+  ]
+  for (const [source, expected] of cases)
+    assert.equal(Model.iconFile(source), expected, JSON.stringify(source))
+})
+
+test("the check also covers the @Nx files Qt opens beside an icon on a scaled screen", () => {
+  // Quickshell 0.3.2 with Qt 6.12 at scale 2 opened dir@2x.d/icon for
+  // dir.d/icon and button@2x.9.png for button.9.png.
+  const checked = (path) => {
+    const command = Model.iconFileCommand(path)
+    return command.slice(command.indexOf("--") + 1)
+  }
+  const scaled = (before, after) => [2, 3, 4, 5, 6, 7, 8, 9].map((n) => before + "@" + n + "x" + after)
+  assert.deepEqual(checked("/a/icon.png"), ["/a/icon.png", ...scaled("/a/icon", ".png")])
+  assert.deepEqual(checked("/a.d/icon"), ["/a.d/icon", ...scaled("/a", ".d/icon")])
+  assert.deepEqual(checked("/a/icon"), ["/a/icon", ...scaled("/a/icon", "")])
+  assert.deepEqual(checked("/a/button.9.png"), ["/a/button.9.png", ...scaled("/a/button", ".9.png")])
+})
+
+test("only a regular file within the size limit, and no other file at its @Nx names, may be opened", () => {
+  const path = "/home/u/icons/connected.png"
+  const at2x = "/home/u/icons/connected@2x.png"
+  const at9x = "/home/u/icons/connected@9x.png"
+  const limit = Model.ICON_FILE_BYTES
+  // stat's line for a name it found: the mode in hex, the size, the name.
+  const line = (mode, size, name) => mode + " " + size + " " + name + "\n"
+  const cases = [
+    // [the check's output, whether the bar may open the file]
+    [line("81a4", 626, path), true],
+    [line("81a4", 1, path), true],
+    [line("81a4", limit, path), true],
+    [line("81a4", limit + 1, path), false],
+    [line("81a4", "99999999999999999999", path), false],
+    // An empty file draws nothing, and a pseudo-file that blocks on read
+    // (a tracing pipe) reports no size either.
+    [line("81a4", 0, path), false],
+    [line("41ed", 40, path), false],
+    [line("11a4", 0, path), false],
+    [line("21b6", 0, path), false],
+    [line("61b0", 0, path), false],
+    [line("c1ed", 0, path), false],
+    // No line for the file: stat did not find it.
+    ["", false],
+    [line("81a4", 626, at2x), false],
+    // Its @Nx names: none (the usual case), regular files within the limit, or anything else.
+    [line("81a4", 626, path) + line("81a4", 2048, at2x), true],
+    [line("81a4", 626, path) + line("81a4", 2048, at9x), true],
+    [line("81a4", 626, path) + line("11a4", 0, at2x), false],
+    [line("81a4", 626, path) + line("41ed", 40, at9x), false],
+    [line("81a4", 626, path) + line("81a4", limit + 1, at2x), false],
+    // A line that names another file, repeats one or doesn't parse.
+    [line("81a4", 626, path) + line("81a4", 626, "/home/u/icons/other.png"), false],
+    [line("81a4", 626, path) + line("81a4", 626, path), false],
+    [line("81a4", 626, path) + "stat: cannot statx\n", false],
+    [line("81a4", 626, path).trim(), true],
+    [undefined, false]
+  ]
+  for (const [output, expected] of cases)
+    assert.equal(Model.iconFileSafe(path, output), expected, JSON.stringify(output))
 })
 
 console.log("RESULT: " + passed + " tray model tests passed")
