@@ -290,6 +290,35 @@ test("a tray icon named by an absolute path is a file the bar can check exactly"
     assert.equal(Model.iconFile(source), expected, JSON.stringify(source))
 })
 
+test("a huge icon URL is refused before any work on it", () => {
+  // An app's IconName can be megabytes long, and the tray reads its icons
+  // on the shell's UI thread. Split up, these 16 million characters took
+  // about 250 ms here.
+  const huge = "image://icon/" + "/?".repeat(8e6)
+  const started = Date.now()
+  assert.equal(Model.iconFile(huge), "")
+  assert.equal(Model.menuIcon(huge, () => true), "")
+  assert.ok(Date.now() - started < 50, `took ${Date.now() - started} ms`)
+  // Up to the bound, a URL is read as before.
+  const atBound = "image://icon/document-open?path=/" + "a".repeat(Model.ICON_URL_MAX - "image://icon/document-open?path=/".length)
+  assert.equal(atBound.length, Model.ICON_URL_MAX)
+  assert.equal(Model.menuIcon(atBound, () => true), "image://icon/document-open")
+  assert.equal(Model.menuIcon(atBound + "a", () => true), "")
+})
+
+test("the check keeps all that stat prints for a path the bar takes", () => {
+  // The worst path within the bounds: 24 parts in 1024 characters, the only
+  // dot at the start of the first folder, so each @Nx name has 23 folders
+  // of its own, and the widest fields stat prints.
+  const path = "/" + ["." + "a".repeat(254), "b".repeat(255), "b".repeat(255), "b".repeat(215), ...Array(20).fill("b")].join("/")
+  assert.equal(path.length, 1024)
+  assert.equal(Model.iconFile("image://icon/" + path), path)
+  const command = Model.iconFileCommand(path)
+  const paths = command.slice(command.indexOf("--") + 1)
+  const output = paths.map((name) => "ffffffff 4294967295 99999999999999999999 " + name + "\n").join("")
+  assert.ok(paths.length === 217 && output.length <= Model.ICON_FILE_OUTPUT_LIMIT, `${paths.length} paths, ${output.length} characters`)
+})
+
 test("the check stats the file, the @Nx files Qt opens beside it and every folder above them", () => {
   // Quickshell 0.3.2 with Qt 6.12 at scale 2 opened dir@2x.d/icon for
   // dir.d/icon and button@2x.9.png for button.9.png.

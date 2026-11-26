@@ -163,9 +163,16 @@ function tooltipText(item) {
 // "missing" tile, so it gets no icon either. The bar also shows a tray
 // icon named by an absolute path, once it has checked the file (iconFile).
 var THEME_ICON_NAME = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,254}$/
+// The longest icon URL the tray looks into. A longer one holds no name it
+// takes (at most 255 characters for a theme name, 1024 for a file, 4095
+// for an IconThemePath), and the app's string can be megabytes long: it is
+// refused before any search or split, which run on the UI thread.
+var ICON_URL_MAX = 8192
 
 function menuIcon(source, hasThemeIcon) {
   var url = String(source === undefined || source === null ? "" : source)
+  if (url.length > ICON_URL_MAX)
+    return ""
   if (url.indexOf("image://qsimage/") === 0 || url.indexOf("image://qspixmap/") === 0)
     return url
   if (url.indexOf("image://icon/") !== 0)
@@ -189,14 +196,16 @@ var ICON_FILE_PART = /^[A-Za-z0-9._+@-]{1,255}$/
 
 function iconFile(source) {
   var url = String(source === undefined || source === null ? "" : source)
-  if (url.indexOf("image://icon//") !== 0)
+  if (url.length > ICON_URL_MAX || url.indexOf("image://icon//") !== 0)
     return ""
   var path = url.slice("image://icon/".length)
   var query = path.indexOf("?path=")
   if (query >= 0)
     path = path.slice(0, query)
+  if (path.length > 1024)
+    return ""
   var parts = path.split("/").slice(1)
-  if (path.length > 1024 || parts.length > 24)
+  if (parts.length > 24)
     return ""
   for (var i = 0; i < parts.length; i++) {
     if (!ICON_FILE_PART.test(parts[i]) || parts[i] === "." || parts[i] === "..")
@@ -260,6 +269,13 @@ function iconFilePaths(path) {
 function iconFileCommand(path) {
   return ["timeout", "--kill-after=1s", "5s", "stat", "--format=%f %u %s %n", "--"].concat(iconFilePaths(path))
 }
+
+// The most output the check keeps (FoamyBoundedCollector, in characters).
+// A path within iconFile's bounds gives stat at most 217 paths (9 names, 24
+// folders of the file, 23 more for each @Nx name when the last dot is in
+// the first folder), each line at most 1069 characters: about 232,000.
+// Longer output is no stat the tray knows, and the file is refused.
+var ICON_FILE_OUTPUT_LIMIT = 262144
 
 // Whether the check's output (iconFileCommand) lets the bar open `path`:
 // root alone can change the file and what Qt may open beside it. The file
@@ -396,7 +412,9 @@ if (typeof module !== "undefined") {
     menuIcon: menuIcon,
     iconFile: iconFile,
     ICON_FILE_BYTES: ICON_FILE_BYTES,
+    ICON_URL_MAX: ICON_URL_MAX,
     iconFileCommand: iconFileCommand,
+    ICON_FILE_OUTPUT_LIMIT: ICON_FILE_OUTPUT_LIMIT,
     iconFileSafe: iconFileSafe,
     menuLabel: menuLabel,
     hiddenRows: hiddenRows,

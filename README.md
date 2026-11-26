@@ -38,21 +38,23 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
 - Tray icons are the app's in-memory images, icon names from your icon
   themes, or files the app names by their full path, as WARP does. Opening
   a FIFO or a device file that an app chose could stall the shell, so the
-  shell opens such a file only when no process of yours can change it or
-  anything Qt might open beside it. A check in a separate process, which
-  does not open the file, must find a regular file of at most 256 KiB that
-  everyone may read, owned by root and writable by no one else, every
-  folder above it up to `/` owned by root and writable by no one else, and
-  no symbolic link on the way; the same holds for the `@2x` … `@9x` names
+  shell opens such a file only when the file, the folders above it and
+  what Qt might open beside it belong to root and only root may write
+  them. A check in a separate process, which does not open the file, must
+  find a regular file of at most 256 KiB that everyone may read, owned by
+  root and not writable by its group or others, every folder above it up
+  to `/` owned by root and not writable by its group or others, and no
+  symbolic link on the way; the same holds for the `@2x` … `@9x` names
   that Qt also loads on a scaled screen, where they exist. Icons installed
   by a package, such as WARP's under `/usr/lib/warp`, pass. A file under
-  your home or `/tmp` does not, nor does a path with a space, a non-ASCII
-  character, a `.` or `..` part, more than 24 parts or more than 1024
-  characters. Until the check answers, and for a file that fails it, the
-  slot is empty but still takes clicks. So is the slot of an app that
-  names its icon only in its own icon directory. Quickshell itself still
-  opens such files for an app that sets an overlay icon. The `glyphs`
-  setting can draw a glyph in any slot.
+  your home or `/tmp` does not, nor does a path with a character other
+  than letters, digits and `. _ + @ -`, a `.` or `..` part, more than 24
+  parts or more than 1024 characters. Until the check answers, and for a
+  file that fails it, the slot is empty but still takes clicks. So is the
+  slot of an app that names its icon only in its own icon directory, and
+  an app drawn as a glyph gets no check. Quickshell itself still opens
+  such files for an app that sets an overlay icon. The `glyphs` setting
+  can draw a glyph in any slot.
 
 ### Menus
 
@@ -126,15 +128,18 @@ long menus that keep the cursor in view and reopen at the top, and app
 data the tray must bound: an oversized tooltip, a multi-line menu label,
 a label with markup, menu and tray icons that name FIFOs (by path and
 through the app's icon directory) while in-memory tray icons are still
-drawn, the icon file of an app drawn as a glyph (a FIFO,
-never opened), a tray icon named by its path (a PNG in a folder you own
-stays empty; a PNG only root can change is drawn; a symbolic link, a
-folder, a file over 256 KiB, a PNG with a FIFO at its `@2x` name and a
-file swapped for a FIFO after the app stopped naming it stay empty; a
-check held while its file leaves and comes back counts for nothing; a
-check that times out is logged and refused), WARP's connection icon in
-place of its attention icon, a bar built while apps name icon files, an
-app whose icon goes away while its menu is
+drawn, the icon file of an app drawn as a glyph (a FIFO, never opened
+or checked), a tray icon named by its path (a PNG in a folder you own
+stays empty; a PNG only root can change is drawn, with no load failure
+in the log; a symbolic link, a folder, a file over 256 KiB, a PNG with a
+FIFO at its `@2x` name and a file swapped for a FIFO after the app
+stopped naming it stay empty; a check held while its file leaves and
+comes back counts for nothing; one app that keeps naming new files does
+not keep another app waiting; a check that times out, is killed by a
+signal, prints too much or cannot start is logged and refused, and the
+next file is still checked), WARP's
+connection icon in place of its attention icon, a bar built while apps
+name icon files, an app whose icon goes away while its menu is
 open, and right-click on an app without a menu. `--shots DIR` saves screenshots.
 
 Test dependencies: `node`, `python`, `python-dbus`, `python-gobject`,

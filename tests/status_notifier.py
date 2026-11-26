@@ -12,8 +12,10 @@ that the tray draws as a glyph, line 6 an app whose tray icon names a file by
 its path, line 7 an app whose tray icon is a file in its own icon directory,
 line 8 a WARP-like app whose tray icon is a file that the line names after
 the status, relative to the home ("Active root-icons/connected.png"; a third
-word "swap" first replaces root-icons/swap.png by a FIFO), line 9 a WARP app
-(Passive when missing).
+word "swap" first replaces root-icons/swap.png by a FIFO, and "no-timeout"
+puts a timeout that cannot start on the shell's PATH until a line without
+it), line 9 a WARP app whose line may name its file the same way (Passive
+when missing).
 Menu clicks are appended to the events file as "<item path> <menu id> <event>",
 item method calls as "<item path> - <method>", an open of a watched icon file
 as "<owner> - icon opened" and the swap as "swapped swap.png".
@@ -105,9 +107,24 @@ def padded_png(png, size):
 
 # The WARP-like app's regular icons, a folder named like one, and a PNG one
 # byte over the tray's limit (TrayModel.ICON_FILE_BYTES, 262144 bytes). The
-# stand-in for stat holds the check of a "held-" file (tests/runtime.py).
+# stand-in for stat acts on a "held-", "kill-" or "flood-" file by its name
+# (tests/runtime.py).
 (USER_ICONS / "disconnected.png").write_bytes(THEME_PNG.read_bytes())
-for name in ("disconnected.png", "connected.png", "scaled.png", "swap.png", "held-1.png", "held-forever.png"):
+for name in (
+    "disconnected.png",
+    "connected.png",
+    "scaled.png",
+    "swap.png",
+    "turn-b.png",
+    "nostart-1.png",
+    "next-1.png",
+    "held-1.png",
+    "held-forever.png",
+    "held-a1.png",
+    "held-a2.png",
+    "kill-1.png",
+    "flood-1.png",
+):
     (ROOT_ICONS / name).write_bytes(THEME_PNG.read_bytes())
 (ROOT_ICONS / "folder.png").mkdir(exist_ok=True)
 (ROOT_ICONS / "large.png").write_bytes(padded_png(THEME_PNG.read_bytes(), 262144 + 1))
@@ -124,6 +141,19 @@ def swap_for_fifo():
     threading.Thread(target=watch_icon, args=(SWAP_ICON, "/org/foamy/FileIcon/swap.png"), daemon=True).start()
     with events_file.open("a") as out:
         out.write("swapped swap.png\n")
+
+
+# A timeout ahead of the real one on the shell's PATH that cannot start:
+# its interpreter does not exist, so the tray's check fails to start.
+BROKEN_TIMEOUT = Path(os.environ["FOAMY_TRAY_BIN"]) / "timeout"
+
+
+def break_timeout(broken):
+    if broken and not BROKEN_TIMEOUT.exists():
+        BROKEN_TIMEOUT.write_text("#!/nonexistent/interpreter\n")
+        BROKEN_TIMEOUT.chmod(0o755)
+    elif not broken and BROKEN_TIMEOUT.exists():
+        BROKEN_TIMEOUT.unlink()
 
 
 class Menu(dbus.service.Object):
@@ -216,7 +246,18 @@ class Menu(dbus.service.Object):
 
 class Item(dbus.service.Object):
     def __init__(
-        self, path, item_id, title, line, menu, tooltip="", icon_name="", icon_theme_path="", pixmap=True, icon_dir=None
+        self,
+        path,
+        item_id,
+        title,
+        line,
+        menu,
+        tooltip="",
+        icon_name="",
+        icon_theme_path="",
+        pixmap=True,
+        icon_dir=None,
+        commands=False,
     ):
         super().__init__(bus, path)
         self.path = path
@@ -229,6 +270,8 @@ class Item(dbus.service.Object):
         self.pixmap = pixmap
         # Where the file lives that the status line names after the status.
         self.icon_dir = icon_dir
+        # The app whose line also carries "swap" and "no-timeout".
+        self.commands = commands
         self.line = line
         # The item's exported Menu, or None for an app without a DBusMenu.
         self.menu_path = menu.path if menu else None
@@ -294,12 +337,15 @@ class Item(dbus.service.Object):
         lines = status_file.read_text().split("\n") if status_file.exists() else []
         fields = lines[self.line].split() if len(lines) > self.line else []
         status = fields[0] if fields else "Passive"
-        # The icon changes before the status, so the app shows with it.
+        # Commands come first, so the check of the file named next meets
+        # them; the icon changes before the status, so the app shows with it.
+        if self.commands:
+            break_timeout(fields[2:3] == ["no-timeout"])
+            if fields[2:3] == ["swap"] and not SWAP_ICON.is_fifo():
+                swap_for_fifo()
         if self.icon_dir and len(fields) > 1 and str(self.icon_dir / fields[1]) != self.icon_name:
             self.icon_name = str(self.icon_dir / fields[1])
             self.NewIcon()
-        if self.icon_dir and fields[2:3] == ["swap"] and not SWAP_ICON.is_fifo():
-            swap_for_fifo()
         if status != self.status:
             self.status = status
             self.NewStatus(status)
@@ -393,6 +439,7 @@ items = [
         icon_name=str(USER_ICONS / "disconnected.png"),
         pixmap=False,
         icon_dir=HOME,
+        commands=True,
     ),
     # A WARP app (matched by its title): the tray shows connected.png in
     # place of its attention icon, which has no file here.
@@ -404,6 +451,7 @@ items = [
         None,
         icon_name=str(ROOT_ICONS / "attention.png"),
         pixmap=False,
+        icon_dir=HOME,
     ),
 ]
 for icon, owner in WATCHED_ICONS.items():

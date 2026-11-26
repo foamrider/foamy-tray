@@ -39,13 +39,17 @@ BarWidget {
 
   // The icon files the tray's apps name by an absolute path
   // (TrayModel.iconFile), WARP's after its own mapping, as TrayItem names
-  // them. An app drawn as a glyph never loads its file; its check opens
-  // nothing either.
-  readonly property var iconFiles: trayItems.map(function (item) {
-    return TrayModel.iconFile(TrayModel.warpConnectionIcon(item))
-  }).filter(function (file, index, files) {
-    return file !== "" && files.indexOf(file) === index
-  })
+  // them. An app drawn as a glyph never loads its file, so it gets no check.
+  readonly property var iconFiles: {
+    var glyphs = root.setting("glyphs", null)
+    return trayItems.filter(function (item) {
+      return TrayModel.replacementGlyph(item, glyphs) === ""
+    }).map(function (item) {
+      return TrayModel.iconFile(TrayModel.warpConnectionIcon(item))
+    }).filter(function (file, index, files) {
+      return file !== "" && files.indexOf(file) === index
+    })
+  }
   // The check's answer for each of them: true when the bar may open the
   // file (trayIconSource). An answer lasts only while an app names its file,
   // so icons the bar builds again don't wait, and a file an app names anew
@@ -90,42 +94,47 @@ BarWidget {
   // The one way a check ends: exited, or couldn't start (then Quickshell
   // emits no exited(), only running -> false). stat exits 1 when a path is
   // missing, as most @Nx names are. Any other end (a check that timed out,
-  // was stopped or couldn't start) refuses the file and says so in the log.
-  // A check whose file left the tray while it ran gives no answer.
-  function iconFileChecked(code, status, output) {
+  // was stopped, couldn't start or printed more than any stat run prints)
+  // refuses the file and says so in the log. A check whose file left the
+  // tray while it ran gives no answer.
+  function iconFileChecked(code, status, output, cut) {
     var file = iconFileCheck.file
     if (file === "")
       return
     iconFileCheck.file = ""
-    var ran = status === 0 && (code === 0 || code === 1)
-    if (!ran)
-      console.warn("foamy.tray: the check of icon file " + file + " failed (" + (code < 0 ? "it did not start" : status !== 0 ? "stopped by signal " + code : "exit " + code) + "); its icon stays empty")
+    var failure = code < 0 ? "it did not start" : status !== 0 ? "stopped by signal " + code : code !== 0 && code !== 1 ? "exit " + code : cut ? "its output was cut" : ""
+    if (failure !== "")
+      console.warn("foamy.tray: the check of icon file " + file + " failed (" + failure + "); its icon stays empty")
     if (iconFileCheck.stale)
       return
     var answers = Object.assign({}, iconFileAnswers)
-    answers[file] = ran && TrayModel.iconFileSafe(file, output)
+    answers[file] = failure === "" && TrayModel.iconFileSafe(file, output)
     iconFileAnswers = answers
   }
 
+  // When a bar goes (its monitor unplugged) during a check, Quickshell 0.3.2
+  // sends TERM to timeout, which passes it on to stat: no check outlives
+  // its bar.
   Process {
     id: iconFileCheck
     // The file this run checks; "" while no check runs.
     property string file: ""
     // Its file left the tray during the run.
     property bool stale: false
-    // stat prints one short line per path it is given (iconFilePaths, at
-    // most a few hundred of at most 1024 characters), so the output is
-    // bounded.
-    stdout: StdioCollector {
+    // Bounded: a stat that prints more than TrayModel.ICON_FILE_OUTPUT_LIMIT
+    // is no stat the tray knows (`truncated` refuses the file).
+    stdout: FoamyBoundedCollector {
       id: iconFileOutput
+      limit: TrayModel.ICON_FILE_OUTPUT_LIMIT
     }
+    onStarted: iconFileOutput.clear()
     onExited: function (code, status) {
-      root.iconFileChecked(code, status, iconFileOutput.text)
+      root.iconFileChecked(code, status, iconFileOutput.text, iconFileOutput.truncated)
     }
     onRunningChanged: {
       if (running)
         return
-      root.iconFileChecked(-1, 0, "")
+      root.iconFileChecked(-1, 0, "", false)
       Qt.callLater(root.checkIconFiles)
     }
   }
@@ -335,7 +344,11 @@ BarWidget {
   // to recolor to its foreground; detect them by the freedesktop "-symbolic"
   // name suffix so they can be tinted instead of rendered as-is.
   function iconIsSymbolic(icon) {
-    var name = String(icon || "").split("?")[0]
+    var url = String(icon || "")
+    // An app's string can be megabytes long; no icon the bar draws is.
+    if (url.length > TrayModel.ICON_URL_MAX)
+      return false
+    var name = url.split("?")[0]
     return name.slice(-9) === "-symbolic"
   }
 

@@ -42,45 +42,59 @@ os.environ.setdefault("FOAMY_HOST_45", "/usr/share/omarchy/shell")
 # isolated PATH. Any other host command fails the run (Run.host_commands()).
 STUBS = ("omarchy-bar", "omarchy-bar-text-color", "omarchy-shell", "omarchy", "hyprctl")
 # Quickshell errors that mean the tray called something it must not, on top
-# of the harness's markers: display() on an item without a DBusMenu.
-TRAY_ERRORS = ("No menu present",)
+# of the harness's markers: display() on an item without a DBusMenu, and an
+# icon its provider could not load (it draws its "missing" tile instead, so
+# an icon only counts as drawn without this warning).
+TRAY_ERRORS = ("No menu present", "Could not load icon")
 # Stand-in for stat, ahead of the real one on the run's PATH, for the tray's
 # icon file check (`stat --format='%f %u %s %n' -- PATHS`, Tray.qml). A test
 # can't make files owned by root, so $FOAMY_TRAY_ROOT_ICONS, everything in
 # it and every folder above it show uid 0 and no group or other write bit,
 # as a package's icons under /usr do; every other line is the real stat's.
-# When the checked file's name starts with "held-", the lines go out, the
-# events file gets "stat held <name>", and the stand-in waits until
-# $FOAMY_TRAY_STAT_GATE lists that name: the test holds a check, or leaves
-# it to time out.
+# The events file gets "stat ran <name>" for each check. By the checked
+# file's name: "flood-" adds more output than any stat run prints; "kill-"
+# kills its parent (timeout) with SIGKILL; "held-" logs "stat held <name>"
+# and waits until $FOAMY_TRAY_STAT_GATE lists the name (the test holds a
+# check, or leaves it to time out).
 FAKE_STAT = r"""#!/usr/bin/env -S python3 -I
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
 
+
+def log(line):
+    with open(os.environ["FOAMY_TRAY_EVENTS"], "a") as events:
+        events.write(line + "\n")
+
+
 own = os.path.dirname(os.path.abspath(__file__))
 search = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if os.path.abspath(p) != own)
+paths = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+name = os.path.basename(paths[0]) if paths else ""
+log(f"stat ran {name}")
 result = subprocess.run([shutil.which("stat", path=search)] + sys.argv[1:], capture_output=True, text=True)
 root = os.environ["FOAMY_TRAY_ROOT_ICONS"]
 lines = []
 for line in result.stdout.splitlines():
     fields = line.split(" ", 3)
-    name = fields[-1]
-    if len(fields) == 4 and (name == root or name.startswith(root + "/") or root.startswith(name.rstrip("/") + "/")):
+    path = fields[-1]
+    if len(fields) == 4 and (path == root or path.startswith(root + "/") or root.startswith(path.rstrip("/") + "/")):
         fields[0] = format(int(fields[0], 16) & ~0o022, "x")
         fields[1] = "0"
     lines.append(" ".join(fields) + "\n")
 sys.stdout.write("".join(lines))
+if name.startswith("flood-"):
+    sys.stdout.write(("x" * 999 + "\n") * 300)
 sys.stdout.flush()
 sys.stderr.write(result.stderr)
-paths = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-held = os.path.basename(paths[0]) if paths else ""
-if held.startswith("held-"):
-    with open(os.environ["FOAMY_TRAY_EVENTS"], "a") as events:
-        events.write(f"stat held {held}\n")
-    while held not in open(os.environ["FOAMY_TRAY_STAT_GATE"]).read().split():
+if name.startswith("kill-"):
+    os.kill(os.getppid(), signal.SIGKILL)
+if name.startswith("held-"):
+    log(f"stat held {name}")
+    while name not in open(os.environ["FOAMY_TRAY_STAT_GATE"]).read().split():
         time.sleep(0.02)
 sys.exit(result.returncode)
 """
@@ -230,6 +244,9 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             "FOAMY_TRAY_THEME": theme,
             "FOAMY_TRAY_ROOT_ICONS": str(Path(run.env["HOME"]) / "root-icons"),
             "FOAMY_TRAY_STAT_GATE": str(gate),
+            # The stand-ins' folder, first on the PATH: the fixture puts a
+            # timeout there that cannot start (tests/status_notifier.py).
+            "FOAMY_TRAY_BIN": str(run.base / "bin"),
         }
     )
     if shots:

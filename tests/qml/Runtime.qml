@@ -26,8 +26,10 @@ import "plugin/kit/FoamyText.js" as FoamyText
 // its path (a PNG in a folder the user owns; PNGs that only root can
 // change, through tests/runtime.py's stand-in for stat; a symlink, a
 // folder, a file over the size limit, a PNG with a FIFO at its @2x name, a
-// file swapped for a FIFO while not named, a held and a timed-out check),
-// WARP's attention icon, and a bar built while apps name icon files.
+// file swapped for a FIFO while not named, a held check, two apps taking
+// turns, checks that time out, are killed, print too much or cannot
+// start), WARP's attention icon, a bar built while apps name icon files,
+// and no check for an app drawn as a glyph.
 ShellRoot {
   id: test
   property int checks: 0
@@ -45,6 +47,9 @@ ShellRoot {
   property int second: 1
   property int spotify: -1
   property int plain: -1
+  // Of the two apps whose icon files the test names, the one first in the
+  // tray (its id), for the check's turns.
+  property string turnFirst: ""
   readonly property string shots: Quickshell.env("FOAMY_TRAY_SHOTS") || ""
   readonly property string theme: Quickshell.env("FOAMY_TRAY_THEME") || "dark"
   readonly property bool flipsTheme: !shots && theme !== "light"
@@ -271,6 +276,18 @@ ShellRoot {
   // WARP-like app's line naming its icon file `relative` to the home.
   function activeApps(count, relative) {
     return "Active\n".repeat(count) + "Active " + relative + "\n"
+  }
+  // The status lines with both apps that name icon files: the WARP-like
+  // app's and the WARP app's file, each relative to the home.
+  function bothApps(fileRelative, warpRelative) {
+    return activeApps(7, fileRelative) + "Active " + warpRelative + "\n"
+  }
+  // The same by turn: the app first in the tray names `first`.
+  function turnApps(first, second) {
+    return turnFirst === "foamy-file-icon" ? bothApps(first, second) : bothApps(second, first)
+  }
+  function turnSecond() {
+    return turnFirst === "foamy-file-icon" ? "foamy-warp" : "foamy-file-icon"
   }
   // The Image in a tray icon, also when it is hidden as the source of its
   // recoloured copy (WARP).
@@ -1397,6 +1414,99 @@ ShellRoot {
         return "a bar built while apps name icon files checks and draws them: " + (bar ? test.fileIconState(bar, "foamy-file-icon", "root-icons/disconnected.png") + "; WARP " + test.fileIconState(bar, "foamy-warp", "root-icons/connected.png") : "no tray")
       }))
         break
+      // Two apps take turns. The one that comes first in the tray keeps
+      // naming new files whose checks are held; the other one's file must
+      // not wait for all of them.
+      test.turnFirst = test.appIndex(test.tray(), "foamy-file-icon") < test.appIndex(test.tray(), "foamy-warp") ? "foamy-file-icon" : "foamy-warp"
+      status.setText(test.turnApps("root-icons/held-a1.png", test.turnFirst === "foamy-file-icon" ? "root-icons/attention.png" : "root-icons/disconnected.png"))
+      test.stage = 130
+      break
+    case 130:
+      if (!test.settle(function () {
+        return test.holds("held-a1.png") === 1
+      }, "the check of the first app's next file is held"))
+        break
+      status.setText(test.turnApps("root-icons/held-a1.png", "root-icons/turn-b.png"))
+      break
+    case 131:
+      if (!test.settle(function () {
+        return t.iconFiles.indexOf(test.homeIcon("root-icons/turn-b.png")) >= 0
+      }, "the second app names a file while that check is held"))
+        break
+      status.setText(test.turnApps("root-icons/held-a2.png", "root-icons/turn-b.png"))
+      break
+    case 132:
+      if (!test.settle(function () {
+        return t.iconFiles.indexOf(test.homeIcon("root-icons/held-a2.png")) >= 0 && t.iconFiles.indexOf(test.homeIcon("root-icons/held-a1.png")) < 0
+      }, "the first app names another file before its check ends"))
+        break
+      statGate.setText("held-1.png\nheld-a1.png\n")
+      break
+    case 133:
+      if (!test.settle(function () {
+        return test.fileIconShows(t, test.turnSecond(), "root-icons/turn-b.png") && t.iconFileAnswers[test.homeIcon("root-icons/held-a2.png")] === undefined
+      }, function () {
+        return "while one app keeps naming new files whose checks are held, the other app's file gets its turn: " + test.fileIconState(t, test.turnSecond(), "root-icons/turn-b.png") + "; the first app's file has answer " + t.iconFileAnswers[test.homeIcon("root-icons/held-a2.png")]
+      }))
+        break
+      statGate.setText("held-1.png\nheld-a1.png\nheld-a2.png\n")
+      break
+    case 134:
+      if (!test.settle(function () {
+        return test.fileIconShows(t, test.turnFirst, "root-icons/held-a2.png")
+      }, "the first app's file is checked after it"))
+        break
+      status.setText(test.bothApps("root-icons/disconnected.png", "root-icons/attention.png"))
+      break
+    case 135:
+      if (!test.settle(function () {
+        return test.fileIconShows(t, "foamy-file-icon", "root-icons/disconnected.png") && test.fileIconShows(t, "foamy-warp", "root-icons/connected.png")
+      }, "both apps' usual files are drawn again"))
+        break
+      // The stand-in for stat kills the next check's timeout.
+      console.log("FOAMY EXPECT CHECK FAILURE kill-1.png (stopped by signal 9)")
+      status.setText(test.bothApps("root-icons/kill-1.png", "root-icons/attention.png"))
+      test.stage = 140
+      break
+    case 140:
+      if (!test.settle(function () {
+        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/kill-1.png")
+      }, function () {
+        return "a check killed by a signal refuses the file: " + test.fileIconState(t, "foamy-file-icon", "root-icons/kill-1.png")
+      }))
+        break
+      // The next one prints more than any stat run does.
+      console.log("FOAMY EXPECT CHECK FAILURE flood-1.png (its output was cut)")
+      status.setText(test.bothApps("root-icons/flood-1.png", "root-icons/attention.png"))
+      break
+    case 141:
+      if (!test.settle(function () {
+        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/flood-1.png")
+      }, function () {
+        return "a check that prints more than any stat run refuses the file: " + test.fileIconState(t, "foamy-file-icon", "root-icons/flood-1.png")
+      }))
+        break
+      // The next one cannot start: timeout's interpreter is missing.
+      console.log("FOAMY EXPECT CHECK FAILURE nostart-1.png (it did not start)")
+      status.setText(test.bothApps("root-icons/nostart-1.png no-timeout", "root-icons/attention.png"))
+      break
+    case 142:
+      if (!test.settle(function () {
+        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/nostart-1.png")
+      }, function () {
+        return "a check that cannot start refuses the file: " + test.fileIconState(t, "foamy-file-icon", "root-icons/nostart-1.png")
+      }))
+        break
+      status.setText(test.bothApps("root-icons/next-1.png", "root-icons/attention.png"))
+      break
+    case 143:
+      if (!test.settle(function () {
+        return test.fileIconShows(t, "foamy-file-icon", "root-icons/next-1.png")
+      }, function () {
+        return "after a check that could not start, the next file is checked and drawn: " + test.fileIconState(t, "foamy-file-icon", "root-icons/next-1.png")
+      }))
+        break
+      test.check(test.eventLog().indexOf("stat ran glyph-icon.png") === -1, "an app drawn as a glyph gets no check of its icon file")
       test.finish()
       break
     }
