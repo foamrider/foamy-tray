@@ -47,15 +47,28 @@ BarWidget {
     return file !== "" && files.indexOf(file) === index
   })
   // The check's answer for each of them: true when the bar may open the
-  // file (trayIconSource). An answer is kept while an app names its file,
-  // so icons the bar builds again don't wait; a file an app names anew is
-  // checked anew.
+  // file (trayIconSource). An answer lasts only while an app names its file,
+  // so icons the bar builds again don't wait, and a file an app names anew
+  // is always checked anew: no answer outlives a file that changed since.
   property var iconFileAnswers: ({})
   // Where the next check starts in iconFiles, so that every app gets its
   // turn while another one keeps changing its icon.
   property int iconFileTurn: 0
-  onIconFilesChanged: checkIconFiles()
-  Component.onCompleted: checkIconFiles()
+  // Also runs as the bar is built (the binding's first value), so a bar
+  // made while apps name their files, for a monitor plugged in, checks them.
+  onIconFilesChanged: {
+    var answers = {}
+    iconFiles.forEach(function (file) {
+      if (iconFileAnswers[file] !== undefined)
+        answers[file] = iconFileAnswers[file]
+    })
+    if (Object.keys(answers).length !== Object.keys(iconFileAnswers).length)
+      iconFileAnswers = answers
+    // The running check's file has left the tray: its answer is stale.
+    if (iconFileCheck.file !== "" && iconFiles.indexOf(iconFileCheck.file) < 0)
+      iconFileCheck.stale = true
+    checkIconFiles()
+  }
 
   // Starts the check of the next file without an answer, one at a time.
   function checkIconFiles() {
@@ -69,15 +82,16 @@ BarWidget {
       return
     iconFileTurn = iconFiles.indexOf(file) + 1
     iconFileCheck.file = file
+    iconFileCheck.stale = false
     iconFileCheck.command = TrayModel.iconFileCommand(file)
     iconFileCheck.running = true
   }
 
   // The one way a check ends: exited, or couldn't start (then Quickshell
-  // emits no exited(), only running -> false). stat exits 1 when a name has
-  // no file, as most @Nx names have none. Any other end (a check that timed
-  // out, was stopped or couldn't start) refuses the file and says so in the
-  // log. Only files the apps still name keep an answer.
+  // emits no exited(), only running -> false). stat exits 1 when a path is
+  // missing, as most @Nx names are. Any other end (a check that timed out,
+  // was stopped or couldn't start) refuses the file and says so in the log.
+  // A check whose file left the tray while it ran gives no answer.
   function iconFileChecked(code, status, output) {
     var file = iconFileCheck.file
     if (file === "")
@@ -86,14 +100,10 @@ BarWidget {
     var ran = status === 0 && (code === 0 || code === 1)
     if (!ran)
       console.warn("foamy.tray: the check of icon file " + file + " failed (" + (code < 0 ? "it did not start" : status !== 0 ? "stopped by signal " + code : "exit " + code) + "); its icon stays empty")
-    var safe = ran && TrayModel.iconFileSafe(file, output)
-    var answers = {}
-    iconFiles.forEach(function (named) {
-      if (named === file)
-        answers[named] = safe
-      else if (iconFileAnswers[named] !== undefined)
-        answers[named] = iconFileAnswers[named]
-    })
+    if (iconFileCheck.stale)
+      return
+    var answers = Object.assign({}, iconFileAnswers)
+    answers[file] = ran && TrayModel.iconFileSafe(file, output)
     iconFileAnswers = answers
   }
 
@@ -101,8 +111,11 @@ BarWidget {
     id: iconFileCheck
     // The file this run checks; "" while no check runs.
     property string file: ""
-    // stat prints one short line per name it is given (at most nine), so
-    // the output is bounded.
+    // Its file left the tray during the run.
+    property bool stale: false
+    // stat prints one short line per path it is given (iconFilePaths, at
+    // most a few hundred of at most 1024 characters), so the output is
+    // bounded.
     stdout: StdioCollector {
       id: iconFileOutput
     }
@@ -286,20 +299,29 @@ BarWidget {
   // Quickshell 0.3.2 opens that file on the UI thread as the icon loads, and
   // a FIFO there blocks the whole shell. So the bar takes what the menu
   // takes (TrayModel.menuIcon), in-memory images and names the icon theme
-  // has, and a file named by its absolute path only once a check outside
-  // the shell (checkIconFiles) has found a regular file of at most
-  // TrayModel.ICON_FILE_BYTES, and such a file or none at each @Nx name Qt
-  // also opens on a scaled screen. Until the answer comes, and for any
-  // other file, the slot is empty and still takes clicks. A name only the
-  // app's icon directory has stays empty: for a name without a suffix, the
-  // usual kind there, Qt tries the name with each image format's suffix, so
-  // the file it opens can't be named beforehand. Not covered: a file
-  // replaced by a FIFO after its check (the answer is kept while the app
-  // names the file) is still opened; and for an app that sets an overlay
-  // icon, Quickshell hands over its in-memory URL but makes the image from
-  // IconName and OverlayIconName, which the tray cannot see. The check and
-  // the filter can go once Quickshell opens only regular files, without
-  // blocking.
+  // has, and a file named by its absolute path only when root alone can
+  // change it and what Qt may open beside it. A check outside the shell
+  // (checkIconFiles, TrayModel.iconFileSafe) must find a regular file of at
+  // most TrayModel.ICON_FILE_BYTES, owned by root and writable by no one
+  // else, every folder above it up to "/" owned by root and writable by no
+  // one else, no symlink on the way, and the same for each @Nx name that Qt
+  // also opens on a scaled screen. The type of the file alone is not
+  // enough: Qt also opens what lies beside it or what it names
+  // (<path>.<format> after a failed open, an SVG's <image>), and an app can
+  // replace a file it owns after the check. When root alone can change the
+  // file and its folders, each of those needs root. Packaged icons such as
+  // WARP's under /usr/lib/warp pass; a file under $HOME or /tmp keeps the
+  // empty slot. Until the answer comes, and for a file that fails, the slot
+  // is empty and still takes clicks. A name only the app's icon directory
+  // has stays empty: for a name without a suffix, the usual kind there, Qt
+  // tries the name with each image format's suffix, so the file it opens
+  // can't be named beforehand. Not covered: a root-owned file that names a
+  // file elsewhere that a user can change (an SVG whose <image> points into
+  // /tmp), and the decoded size of a root-owned image; and for an app that
+  // sets an overlay icon, Quickshell hands over its in-memory URL but makes
+  // the image from IconName and OverlayIconName, which the tray cannot see.
+  // The check and the filter can go once Quickshell opens only regular
+  // files, without blocking.
   function trayIconSource(icon) {
     var file = TrayModel.iconFile(icon)
     if (file !== "")

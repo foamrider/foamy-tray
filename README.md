@@ -36,12 +36,19 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   and dark themes. WARP keeps its connection-state shapes and shows its
   notifications as a dot in the theme's urgent colour.
 - Tray icons are the app's in-memory images, icon names from your icon
-  themes, or files the app names by their full path, as WARP does. The
-  shell opens such a file only after a check in a separate process, which
-  does not open it, finds a regular file of at most 256 KiB, and at the
-  `@2x` … `@9x` names that Qt also loads on a scaled screen either no file
-  or such a file: opening a FIFO or a device file that an app chose could
-  stall the shell. Until the check answers, and for any other file, the
+  themes, or files the app names by their full path, as WARP does. Opening
+  a FIFO or a device file that an app chose could stall the shell, so the
+  shell opens such a file only when no process of yours can change it or
+  anything Qt might open beside it. A check in a separate process, which
+  does not open the file, must find a regular file of at most 256 KiB that
+  everyone may read, owned by root and writable by no one else, every
+  folder above it up to `/` owned by root and writable by no one else, and
+  no symbolic link on the way; the same holds for the `@2x` … `@9x` names
+  that Qt also loads on a scaled screen, where they exist. Icons installed
+  by a package, such as WARP's under `/usr/lib/warp`, pass. A file under
+  your home or `/tmp` does not, nor does a path with a space, a non-ASCII
+  character, a `.` or `..` part, more than 24 parts or more than 1024
+  characters. Until the check answers, and for a file that fails it, the
   slot is empty but still takes clicks. So is the slot of an app that
   names its icon only in its own icon directory. Quickshell itself still
   opens such files for an app that sets an overlay icon. The `glyphs`
@@ -108,7 +115,8 @@ offscreen, in temporary HOME and XDG directories, with the bar's window
 swapped for an offscreen one. Nine synthetic
 apps on the harness's private D-Bus session provide tray items and
 menus (five have none), so the desktop's own tray is never seen or touched, and no host script
-runs. It checks the 4.5 tray-section hooks in all four bar positions, the
+runs. A stand-in for `stat` shows one folder of the run as owned by root,
+as the test can't make files that root owns. It checks the 4.5 tray-section hooks in all four bar positions, the
 mouse buttons and hover on an icon, the `glyphs` setting, the menu's
 keyboard model, mouse clicks on its rows, a menu that stays open, with its
 card and the bar's mark on its icon, while other apps come and go and
@@ -119,10 +127,14 @@ data the tray must bound: an oversized tooltip, a multi-line menu label,
 a label with markup, menu and tray icons that name FIFOs (by path and
 through the app's icon directory) while in-memory tray icons are still
 drawn, the icon file of an app drawn as a glyph (a FIFO,
-never opened), a tray icon named by the path of a file in the app's
-home (a PNG is drawn and followed to another one; a folder, a file over
-256 KiB and a PNG with a FIFO at its `@2x` name stay empty), WARP's
-connection icon in place of its attention icon, an app whose icon goes away while its menu is
+never opened), a tray icon named by its path (a PNG in a folder you own
+stays empty; a PNG only root can change is drawn; a symbolic link, a
+folder, a file over 256 KiB, a PNG with a FIFO at its `@2x` name and a
+file swapped for a FIFO after the app stopped naming it stay empty; a
+check held while its file leaves and comes back counts for nothing; a
+check that times out is logged and refused), WARP's connection icon in
+place of its attention icon, a bar built while apps name icon files, an
+app whose icon goes away while its menu is
 open, and right-click on an app without a menu. `--shots DIR` saves screenshots.
 
 Test dependencies: `node`, `python`, `python-dbus`, `python-gobject`,

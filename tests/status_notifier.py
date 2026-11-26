@@ -10,12 +10,13 @@ NeedsAttention), line 2 the second app's, line 3 a Spotify-like app's that
 hides to the tray, line 4 an app without a DBusMenu, line 5 a Steam-like app
 that the tray draws as a glyph, line 6 an app whose tray icon names a file by
 its path, line 7 an app whose tray icon is a file in its own icon directory,
-line 8 a WARP-like app whose tray icon is a file in its home that the line
-names after the status ("Active connected.png"), line 9 a WARP app (Passive
-when missing).
+line 8 a WARP-like app whose tray icon is a file that the line names after
+the status, relative to the home ("Active root-icons/connected.png"; a third
+word "swap" first replaces root-icons/swap.png by a FIFO), line 9 a WARP app
+(Passive when missing).
 Menu clicks are appended to the events file as "<item path> <menu id> <event>",
-item method calls as "<item path> - <method>", and an open of the icon file of
-the Steam-like app or of the apps of lines 6 to 8 as "<item path> - icon opened".
+item method calls as "<item path> - <method>", an open of a watched icon file
+as "<owner> - icon opened" and the swap as "swapped swap.png".
 """
 
 import os
@@ -56,17 +57,23 @@ for fifo in ("fifo.png", "foamy-fifo"):
 GLYPH_ICON = FIFOS / "glyph-icon.png"
 PATH_ICON = FIFOS / "path-icon.png"
 DIR_ICON = FIFOS / "foamy-dir-icon"
-# The WARP-like app's icons, named by their path in its home as WARP names
-# its own. scaled.png is a PNG whose @2x name, which Qt also opens on a
-# screen scaled above 1, is a FIFO.
-HOME_ICONS = Path(os.environ["HOME"]) / "tray-icons"
-HOME_ICONS.mkdir(exist_ok=True)
-SCALED_ICON_2X = HOME_ICONS / "scaled@2x.png"
+# The WARP-like app's icons, named by their path as WARP names its own: in
+# a folder of the home that the user owns, and in ROOT_ICONS, which
+# tests/runtime.py's stand-in for stat shows as owned by root, as a
+# package's folder under /usr is. scaled.png is a PNG whose @2x name, which
+# Qt also opens on a screen scaled above 1, is a FIFO.
+HOME = Path(os.environ["HOME"])
+USER_ICONS = HOME / "tray-icons"
+USER_ICONS.mkdir(exist_ok=True)
+ROOT_ICONS = Path(os.environ["FOAMY_TRAY_ROOT_ICONS"])
+ROOT_ICONS.mkdir(exist_ok=True)
+SCALED_ICON_2X = ROOT_ICONS / "scaled@2x.png"
+SWAP_ICON = ROOT_ICONS / "swap.png"
 WATCHED_ICONS = {
     GLYPH_ICON: "/org/foamy/Steam",
     PATH_ICON: "/org/foamy/PathIcon",
     DIR_ICON: "/org/foamy/DirIcon",
-    SCALED_ICON_2X: "/org/foamy/FileIcon",
+    SCALED_ICON_2X: "/org/foamy/FileIcon/scaled@2x.png",
 }
 for icon in WATCHED_ICONS:
     if not icon.exists():
@@ -97,11 +104,26 @@ def padded_png(png, size):
 
 
 # The WARP-like app's regular icons, a folder named like one, and a PNG one
-# byte over the tray's limit (TrayModel.ICON_FILE_BYTES, 262144 bytes).
-for name in ("disconnected.png", "connected.png", "scaled.png"):
-    (HOME_ICONS / name).write_bytes(THEME_PNG.read_bytes())
-(HOME_ICONS / "folder.png").mkdir(exist_ok=True)
-(HOME_ICONS / "large.png").write_bytes(padded_png(THEME_PNG.read_bytes(), 262144 + 1))
+# byte over the tray's limit (TrayModel.ICON_FILE_BYTES, 262144 bytes). The
+# stand-in for stat holds the check of a "held-" file (tests/runtime.py).
+(USER_ICONS / "disconnected.png").write_bytes(THEME_PNG.read_bytes())
+for name in ("disconnected.png", "connected.png", "scaled.png", "swap.png", "held-1.png", "held-forever.png"):
+    (ROOT_ICONS / name).write_bytes(THEME_PNG.read_bytes())
+(ROOT_ICONS / "folder.png").mkdir(exist_ok=True)
+(ROOT_ICONS / "large.png").write_bytes(padded_png(THEME_PNG.read_bytes(), 262144 + 1))
+# A symlink to a PNG in the same folder: where it points can change.
+if not (ROOT_ICONS / "link.png").is_symlink():
+    (ROOT_ICONS / "link.png").symlink_to("disconnected.png")
+
+
+def swap_for_fifo():
+    """Replace swap.png, which the tray has drawn, by a watched FIFO."""
+    fifo = SWAP_ICON.with_suffix(".fifo")
+    os.mkfifo(fifo)
+    fifo.replace(SWAP_ICON)
+    threading.Thread(target=watch_icon, args=(SWAP_ICON, "/org/foamy/FileIcon/swap.png"), daemon=True).start()
+    with events_file.open("a") as out:
+        out.write("swapped swap.png\n")
 
 
 class Menu(dbus.service.Object):
@@ -276,6 +298,8 @@ class Item(dbus.service.Object):
         if self.icon_dir and len(fields) > 1 and str(self.icon_dir / fields[1]) != self.icon_name:
             self.icon_name = str(self.icon_dir / fields[1])
             self.NewIcon()
+        if self.icon_dir and fields[2:3] == ["swap"] and not SWAP_ICON.is_fifo():
+            swap_for_fifo()
         if status != self.status:
             self.status = status
             self.NewStatus(status)
@@ -366,9 +390,9 @@ items = [
         "File icon app",
         7,
         None,
-        icon_name=str(HOME_ICONS / "disconnected.png"),
+        icon_name=str(USER_ICONS / "disconnected.png"),
         pixmap=False,
-        icon_dir=HOME_ICONS,
+        icon_dir=HOME,
     ),
     # A WARP app (matched by its title): the tray shows connected.png in
     # place of its attention icon, which has no file here.
@@ -378,7 +402,7 @@ items = [
         "warp-taskbar",
         8,
         None,
-        icon_name=str(HOME_ICONS / "attention.png"),
+        icon_name=str(ROOT_ICONS / "attention.png"),
         pixmap=False,
     ),
 ]

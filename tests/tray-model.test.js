@@ -256,8 +256,11 @@ test("a tray icon named by an absolute path is a file the bar can check exactly"
     ["image://icon//home/u/.local/share/app/tray_icon-2+@x.svg", "/home/u/.local/share/app/tray_icon-2+@x.svg"],
     ["image://icon//a/" + "b".repeat(255), "/a/" + "b".repeat(255)],
     ["image://icon//a/" + "b".repeat(256), ""],
-    ["image://icon/" + "/abcd".repeat(819), "/abcd".repeat(819)],
-    ["image://icon/" + "/abcd".repeat(819) + "e", ""],
+    // At most 1024 characters in 24 parts.
+    ["image://icon/" + ("/" + "a".repeat(255)).repeat(4), ("/" + "a".repeat(255)).repeat(4)],
+    ["image://icon/" + ("/" + "a".repeat(204)).repeat(5), ""],
+    ["image://icon/" + "/a".repeat(24), "/a".repeat(24)],
+    ["image://icon/" + "/a".repeat(25), ""],
     // Theme names, the app's icon directory and in-memory images: no file to check.
     ["image://icon/document-open", ""],
     ["image://icon/foamy-dir-icon?path=/tmp/icons", ""],
@@ -287,60 +290,90 @@ test("a tray icon named by an absolute path is a file the bar can check exactly"
     assert.equal(Model.iconFile(source), expected, JSON.stringify(source))
 })
 
-test("the check also covers the @Nx files Qt opens beside an icon on a scaled screen", () => {
+test("the check stats the file, the @Nx files Qt opens beside it and every folder above them", () => {
   // Quickshell 0.3.2 with Qt 6.12 at scale 2 opened dir@2x.d/icon for
   // dir.d/icon and button@2x.9.png for button.9.png.
   const checked = (path) => {
     const command = Model.iconFileCommand(path)
-    return command.slice(command.indexOf("--") + 1)
+    return command.slice(command.indexOf("--") + 1).sort()
   }
   const scaled = (before, after) => [2, 3, 4, 5, 6, 7, 8, 9].map((n) => before + "@" + n + "x" + after)
-  assert.deepEqual(checked("/a/icon.png"), ["/a/icon.png", ...scaled("/a/icon", ".png")])
-  assert.deepEqual(checked("/a.d/icon"), ["/a.d/icon", ...scaled("/a", ".d/icon")])
-  assert.deepEqual(checked("/a/icon"), ["/a/icon", ...scaled("/a/icon", "")])
-  assert.deepEqual(checked("/a/button.9.png"), ["/a/button.9.png", ...scaled("/a/button", ".9.png")])
+  assert.deepEqual(checked("/a/icon.png"), ["/", "/a", "/a/icon.png", ...scaled("/a/icon", ".png")].sort())
+  assert.deepEqual(checked("/a.d/icon"), ["/", "/a.d", "/a.d/icon", ...scaled("/a", ".d"), ...scaled("/a", ".d/icon")].sort())
+  assert.deepEqual(checked("/a/icon"), ["/", "/a", "/a/icon", ...scaled("/a/icon", "")].sort())
+  assert.deepEqual(checked("/a/button.9.png"), ["/", "/a", "/a/button.9.png", ...scaled("/a/button", ".9.png")].sort())
 })
 
-test("only a regular file within the size limit, and no other file at its @Nx names, may be opened", () => {
-  const path = "/home/u/icons/connected.png"
-  const at2x = "/home/u/icons/connected@2x.png"
-  const at9x = "/home/u/icons/connected@9x.png"
+test("only a file that root alone can change, in folders that root alone can change, may be opened", () => {
+  const path = "/usr/lib/app/icons/connected.png"
+  const folders = ["/usr/lib/app/icons", "/usr/lib/app", "/usr/lib", "/usr", "/"]
+  const at2x = "/usr/lib/app/icons/connected@2x.png"
+  const at9x = "/usr/lib/app/icons/connected@9x.png"
   const limit = Model.ICON_FILE_BYTES
-  // stat's line for a name it found: the mode in hex, the size, the name.
-  const line = (mode, size, name) => mode + " " + size + " " + name + "\n"
+  // stat's line for a path it found: the type and mode in hex, the owner's
+  // uid, the size and the path.
+  const line = (mode, uid, size, name) => mode + " " + uid + " " + size + " " + name + "\n"
+  // WARP's icon on a real session: a 0644 file and 0755 folders (0555 for
+  // "/"), all owned by root. `changes` replaces or (null) drops a line.
+  const chain = (changes) => {
+    const lines = { [path]: line("81a4", 0, 626, path) }
+    for (const folder of folders)
+      lines[folder] = line(folder === "/" ? "416d" : "41ed", 0, 4096, folder)
+    Object.assign(lines, changes || {})
+    return Object.values(lines).filter((value) => value !== null).join("")
+  }
   const cases = [
     // [the check's output, whether the bar may open the file]
-    [line("81a4", 626, path), true],
-    [line("81a4", 1, path), true],
-    [line("81a4", limit, path), true],
-    [line("81a4", limit + 1, path), false],
-    [line("81a4", "99999999999999999999", path), false],
+    [chain(), true],
+    [chain({ [path]: line("81a4", 0, 1, path) }), true],
+    [chain({ [path]: line("81a4", 0, limit, path) }), true],
+    [chain({ [path]: line("81a4", 0, limit + 1, path) }), false],
+    [chain({ [path]: line("81a4", 0, "99999999999999999999", path) }), false],
     // An empty file draws nothing, and a pseudo-file that blocks on read
     // (a tracing pipe) reports no size either.
-    [line("81a4", 0, path), false],
-    [line("41ed", 40, path), false],
-    [line("11a4", 0, path), false],
-    [line("21b6", 0, path), false],
-    [line("61b0", 0, path), false],
-    [line("c1ed", 0, path), false],
-    // No line for the file: stat did not find it.
+    [chain({ [path]: line("81a4", 0, 0, path) }), false],
+    // A file a user owns, that a group or others may write, that others
+    // may not read, or that is no regular file.
+    [chain({ [path]: line("81a4", 1000, 626, path) }), false],
+    [chain({ [path]: line("81b4", 0, 626, path) }), false],
+    [chain({ [path]: line("81a6", 0, 626, path) }), false],
+    [chain({ [path]: line("8180", 0, 626, path) }), false],
+    [chain({ [path]: line("41ed", 0, 40, path) }), false],
+    [chain({ [path]: line("11a4", 0, 0, path) }), false],
+    [chain({ [path]: line("a1ff", 0, 20, path) }), false],
+    [chain({ [path]: line("21b6", 0, 0, path) }), false],
+    // A folder a user owns, that others may write (as /tmp), that a group
+    // may write, that is a symlink, or that is missing.
+    [chain({ "/usr/lib/app": line("41ed", 1000, 4096, "/usr/lib/app") }), false],
+    [chain({ "/usr/lib/app": line("43ff", 0, 4096, "/usr/lib/app") }), false],
+    [chain({ "/usr/lib": line("41fd", 0, 4096, "/usr/lib") }), false],
+    [chain({ "/usr/lib/app/icons": line("a1ff", 0, 20, "/usr/lib/app/icons") }), false],
+    [chain({ "/usr": null }), false],
+    [chain({ [path]: null }), false],
+    // Its @Nx names: none (the usual case), files that root alone can
+    // change, or anything else.
+    [chain() + line("81a4", 0, 2048, at2x), true],
+    [chain() + line("81a4", 0, 2048, at9x), true],
+    [chain() + line("81a4", 1000, 2048, at2x), false],
+    [chain() + line("11a4", 0, 0, at2x), false],
+    [chain() + line("81a4", 0, limit + 1, at9x), false],
+    // A line that names another path, repeats one or doesn't parse.
+    [chain() + line("81a4", 0, 626, "/usr/lib/app/icons/other.png"), false],
+    [chain() + line("81a4", 0, 626, path), false],
+    [chain() + "stat: cannot statx\n", false],
+    [chain().trim(), true],
     ["", false],
-    [line("81a4", 626, at2x), false],
-    // Its @Nx names: none (the usual case), regular files within the limit, or anything else.
-    [line("81a4", 626, path) + line("81a4", 2048, at2x), true],
-    [line("81a4", 626, path) + line("81a4", 2048, at9x), true],
-    [line("81a4", 626, path) + line("11a4", 0, at2x), false],
-    [line("81a4", 626, path) + line("41ed", 40, at9x), false],
-    [line("81a4", 626, path) + line("81a4", limit + 1, at2x), false],
-    // A line that names another file, repeats one or doesn't parse.
-    [line("81a4", 626, path) + line("81a4", 626, "/home/u/icons/other.png"), false],
-    [line("81a4", 626, path) + line("81a4", 626, path), false],
-    [line("81a4", 626, path) + "stat: cannot statx\n", false],
-    [line("81a4", 626, path).trim(), true],
     [undefined, false]
   ]
   for (const [output, expected] of cases)
     assert.equal(Model.iconFileSafe(path, output), expected, JSON.stringify(output))
+  // A dot in a folder name puts the @Nx names in other folders: those must
+  // be root's too when they exist.
+  const dotted = "/usr/lib/app.d/icon"
+  const dottedChain = line("81a4", 0, 626, dotted) + ["/usr/lib/app.d", "/usr/lib", "/usr"].map((folder) => line("41ed", 0, 4096, folder)).join("") + line("416d", 0, 4096, "/")
+  assert.equal(Model.iconFileSafe(dotted, dottedChain), true)
+  assert.equal(Model.iconFileSafe(dotted, dottedChain + line("41ed", 0, 4096, "/usr/lib/app@2x.d")), true)
+  assert.equal(Model.iconFileSafe(dotted, dottedChain + line("41ed", 1000, 4096, "/usr/lib/app@2x.d")), false)
 })
 
 console.log("RESULT: " + passed + " tray model tests passed")

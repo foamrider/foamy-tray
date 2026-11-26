@@ -12,7 +12,8 @@ temp HOME/XDG/runtime dirs, offscreen Qt, no Wayland/Hyprland variables. The
 host's plugins/bar/Bar.qml is loaded with its PanelWindow swapped for
 tests/qml/FakeBarWindow.qml; everything else is the host's code. Bar helper
 commands (omarchy-bar …) resolve to no-op stubs, no host script or binary is
-run. Each run gets the harness's private D-Bus session (foamy-kit 0.2.0):
+run, and stat to a stand-in that shows one folder of the run as owned by
+root (FAKE_STAT). Each run gets the harness's private D-Bus session (foamy-kit 0.2.0):
 nine synthetic apps (tests/status_notifier.py, five without a menu) provide tray items and
 DBusMenus there, and the desktop's tray is never seen or touched.
 
@@ -43,6 +44,46 @@ STUBS = ("omarchy-bar", "omarchy-bar-text-color", "omarchy-shell", "omarchy", "h
 # Quickshell errors that mean the tray called something it must not, on top
 # of the harness's markers: display() on an item without a DBusMenu.
 TRAY_ERRORS = ("No menu present",)
+# Stand-in for stat, ahead of the real one on the run's PATH, for the tray's
+# icon file check (`stat --format='%f %u %s %n' -- PATHS`, Tray.qml). A test
+# can't make files owned by root, so $FOAMY_TRAY_ROOT_ICONS, everything in
+# it and every folder above it show uid 0 and no group or other write bit,
+# as a package's icons under /usr do; every other line is the real stat's.
+# When the checked file's name starts with "held-", the lines go out, the
+# events file gets "stat held <name>", and the stand-in waits until
+# $FOAMY_TRAY_STAT_GATE lists that name: the test holds a check, or leaves
+# it to time out.
+FAKE_STAT = r"""#!/usr/bin/env -S python3 -I
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+own = os.path.dirname(os.path.abspath(__file__))
+search = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if os.path.abspath(p) != own)
+result = subprocess.run([shutil.which("stat", path=search)] + sys.argv[1:], capture_output=True, text=True)
+root = os.environ["FOAMY_TRAY_ROOT_ICONS"]
+lines = []
+for line in result.stdout.splitlines():
+    fields = line.split(" ", 3)
+    name = fields[-1]
+    if len(fields) == 4 and (name == root or name.startswith(root + "/") or root.startswith(name.rstrip("/") + "/")):
+        fields[0] = format(int(fields[0], 16) & ~0o022, "x")
+        fields[1] = "0"
+    lines.append(" ".join(fields) + "\n")
+sys.stdout.write("".join(lines))
+sys.stdout.flush()
+sys.stderr.write(result.stderr)
+paths = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+held = os.path.basename(paths[0]) if paths else ""
+if held.startswith("held-"):
+    with open(os.environ["FOAMY_TRAY_EVENTS"], "a") as events:
+        events.write(f"stat held {held}\n")
+    while held not in open(os.environ["FOAMY_TRAY_STAT_GATE"]).read().split():
+        time.sleep(0.02)
+sys.exit(result.returncode)
+"""
 
 
 def transform_bar(text):
@@ -135,6 +176,30 @@ def compose(shots, line, theme):
     return name
 
 
+def icon_check_problems(log):
+    """The tray logs each check of an icon file that fails. Runtime.qml prints
+    "FOAMY EXPECT CHECK FAILURE <file name> <reason>" for each one it causes;
+    a missing one, or any other, is a problem."""
+    lines = log.splitlines()
+    expected = [
+        line.split("FOAMY EXPECT CHECK FAILURE ", 1)[1].strip().split(" ", 1)
+        for line in lines
+        if "FOAMY EXPECT CHECK FAILURE " in line
+    ]
+    logged = [line.strip() for line in lines if "foamy.tray: the check of icon file " in line]
+    problems = [
+        f"the tray did not log the failed check of {name} {reason}"
+        for name, reason in expected
+        if not any(f"/{name} failed {reason}" in line for line in logged)
+    ]
+    problems += [
+        f"unexpected failed check: {line}"
+        for line in logged
+        if not any(f"/{name} failed " in line for name, _ in expected)
+    ]
+    return problems
+
+
 def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Runtime.qml"):
     sys.path.insert(0, str(KIT / "preview"))
     import harness
@@ -146,14 +211,16 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
         plugin=plugin,
         theme=theme,
         prefix=f"foamy-tray-runtime-{host_name}-",
-        fakebin={name: "#!/bin/sh\nexit 0\n" for name in STUBS},
+        fakebin={**{name: "#!/bin/sh\nexit 0\n" for name in STUBS}, "stat": FAKE_STAT},
     )
     build_hostbar(run.host, run.root / "hostbar")
     install_theme_icon(Path(run.env["XDG_DATA_HOME"]))
     status = run.base / "status"
     events = run.base / "events"
+    gate = run.base / "stat-gate"
     status.write_text("Passive\n")
     events.write_text("")
+    gate.write_text("")
     raw = run.base / "raw-shots"
     raw.mkdir()
     run.env.update(
@@ -161,6 +228,8 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             "FOAMY_TRAY_STATUS": str(status),
             "FOAMY_TRAY_EVENTS": str(events),
             "FOAMY_TRAY_THEME": theme,
+            "FOAMY_TRAY_ROOT_ICONS": str(Path(run.env["HOME"]) / "root-icons"),
+            "FOAMY_TRAY_STAT_GATE": str(gate),
         }
     )
     if shots:
@@ -187,11 +256,13 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             os.killpg(fixture.pid, signal.SIGTERM)
             fixture.wait(timeout=5)
     host_commands = run.host_commands()
+    check_problems = icon_check_problems(run.log)
     run.ok = (
         "FOAMY DONE" in run.log
         and "FOAMY FAIL" not in run.log
         and not any(marker in run.log for marker in harness.FAILURE_MARKERS + TRAY_ERRORS)
         and not host_commands
+        and not check_problems
     )
     result = next(
         (line.split("FOAMY RESULT ", 1)[1] for line in run.log.splitlines() if "FOAMY RESULT" in line), "no result"
@@ -200,7 +271,11 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
     print(f"{'PASS' if ok else 'FAIL'} runtime {host_name} ({theme}): {result}")
     if not ok:
         errors = [line for line in run.log.splitlines() if any(marker in line for marker in TRAY_ERRORS)]
-        print("\n".join("    " + line for line in (run.failures() + errors or run.log.splitlines()[-40:])))
+        print(
+            "\n".join(
+                "    " + line for line in (run.failures() + errors + check_problems or run.log.splitlines()[-40:])
+            )
+        )
         for line in host_commands:
             print(f"    host command run: {line}")
         # The log is in run.base; the socket directory holds only dead sockets.

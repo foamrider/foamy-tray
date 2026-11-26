@@ -182,8 +182,9 @@ function menuIcon(source, hasThemeIcon) {
 // "." and ".." parts before it opens a path, where the kernel follows a
 // symlink before "..", so the check could see another file; and the image
 // URL must give Quickshell the same path back, so only plain characters
-// (those of THEME_ICON_NAME) pass, with no empty part. 4095 bytes is the
-// longest path Linux opens.
+// (those of THEME_ICON_NAME) pass, with no empty part. At most 1024
+// characters in 24 parts keep the check's command short, as it names every
+// folder above the file (iconFilePaths); WARP's path has 75 in 9.
 var ICON_FILE_PART = /^[A-Za-z0-9._+@-]{1,255}$/
 
 function iconFile(source) {
@@ -194,9 +195,9 @@ function iconFile(source) {
   var query = path.indexOf("?path=")
   if (query >= 0)
     path = path.slice(0, query)
-  if (path.length > 4095)
-    return ""
   var parts = path.split("/").slice(1)
+  if (path.length > 1024 || parts.length > 24)
+    return ""
   for (var i = 0; i < parts.length; i++) {
     if (!ICON_FILE_PART.test(parts[i]) || parts[i] === "." || parts[i] === "..")
       return ""
@@ -228,38 +229,80 @@ function iconFileNames(path) {
 // are larger.
 var ICON_FILE_BYTES = 262144
 
-// The check of an icon file before the bar opens it, run outside the shell:
-// stat follows symlinks as Qt does but never opens a file, so a FIFO or a
-// device can't hold it. It prints a line per name it finds: the mode in
-// hex, the size and the name (locale-free). timeout bounds the run: TERM
-// at 5 s, KILL a second later.
-function iconFileCommand(path) {
-  return ["timeout", "--kill-after=1s", "5s", "stat", "--dereference", "--format=%f %s %n", "--"].concat(iconFileNames(path))
+// `name` and every folder above it, up to "/".
+function pathChain(name) {
+  var chain = []
+  for (var end = name.length; end > 0; end = name.lastIndexOf("/", end - 1))
+    chain.push(name.slice(0, end))
+  chain.push("/")
+  return chain
 }
 
-// Whether the check's output lets the bar open `path`: it is a regular
-// file of 1 to ICON_FILE_BYTES bytes, and so is each of its @Nx names that
-// exists. A name stat did not find has no line, and Qt, which tests it the
-// same way, doesn't open it either. A line that doesn't parse, or names a
-// file the check wasn't asked about, refuses the icon.
-var ICON_FILE_LINE = /^([0-9a-f]{1,8}) ([0-9]{1,20}) (\/.*)$/
+// What the check of an icon file stats, each once: the file, its @Nx names
+// and every folder above them.
+function iconFilePaths(path) {
+  var paths = []
+  iconFileNames(path).forEach(function (name) {
+    pathChain(name).forEach(function (entry) {
+      if (paths.indexOf(entry) < 0)
+        paths.push(entry)
+    })
+  })
+  return paths
+}
+
+// The check of an icon file before the bar opens it, run outside the shell.
+// stat never opens a file, so a FIFO or a device can't hold it, and it
+// shows a symlink as one, not what it points to. It prints a line per path
+// it finds: the type and mode in hex, the owner's uid, the size and the
+// path (locale-free). timeout bounds the run: TERM at 5 s, KILL a second
+// later.
+function iconFileCommand(path) {
+  return ["timeout", "--kill-after=1s", "5s", "stat", "--format=%f %u %s %n", "--"].concat(iconFilePaths(path))
+}
+
+// Whether the check's output (iconFileCommand) lets the bar open `path`:
+// root alone can change the file and what Qt may open beside it. The file
+// is a regular file of 1 to ICON_FILE_BYTES bytes that others may read,
+// owned by root and writable by no one else, and so is each of its @Nx
+// names that exists; every folder above them is a folder owned by root and
+// writable by no one else, so a symlink anywhere refuses. The file and its
+// folders must all be there. An @Nx name stat did not find has no line,
+// and Qt, which tests it the same way, doesn't open it either. A line that
+// doesn't parse, or names a path the check wasn't asked about, refuses.
+var ICON_FILE_LINE = /^([0-9a-f]{1,8}) ([0-9]{1,10}) ([0-9]{1,20}) (\/.*)$/
+// The mode's type bits (S_IFMT): a regular file (S_IFREG), a folder
+// (S_IFDIR). Then the group and other write bits (022), which also show
+// an ACL's mask, and the other read bit (004).
+var MODE_TYPE = 0xf000
+var MODE_FILE = 0x8000
+var MODE_FOLDER = 0x4000
+var MODE_SHARED_WRITE = 0x12
+var MODE_OTHER_READ = 0x4
 
 function iconFileSafe(path, output) {
   var names = iconFileNames(path)
-  var regular = {}
+  var paths = iconFilePaths(path)
+  var allowed = {}
   var lines = String(output === undefined || output === null ? "" : output).split("\n")
   for (var i = 0; i < lines.length; i++) {
     if (lines[i] === "")
       continue
     var line = ICON_FILE_LINE.exec(lines[i])
-    if (!line || names.indexOf(line[3]) < 0 || regular[line[3]] !== undefined)
+    if (!line || paths.indexOf(line[4]) < 0 || allowed[line[4]] !== undefined)
       return false
-    var size = Number(line[2])
-    // S_IFMT and S_IFREG: the file type bits of the mode.
-    regular[line[3]] = (parseInt(line[1], 16) & 0xf000) === 0x8000 && size > 0 && size <= ICON_FILE_BYTES
+    var mode = parseInt(line[1], 16)
+    var size = Number(line[3])
+    var rootOnly = line[2] === "0" && (mode & MODE_SHARED_WRITE) === 0
+    if (names.indexOf(line[4]) >= 0)
+      allowed[line[4]] = rootOnly && (mode & MODE_TYPE) === MODE_FILE && (mode & MODE_OTHER_READ) !== 0 && size > 0 && size <= ICON_FILE_BYTES
+    else
+      allowed[line[4]] = rootOnly && (mode & MODE_TYPE) === MODE_FOLDER
   }
-  return regular[path] === true && Object.keys(regular).every(function (name) {
-    return regular[name]
+  return pathChain(path).every(function (entry) {
+    return allowed[entry] === true
+  }) && Object.keys(allowed).every(function (entry) {
+    return allowed[entry]
   })
 }
 
