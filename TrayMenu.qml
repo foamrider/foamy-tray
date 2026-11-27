@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import Quickshell
@@ -151,9 +153,10 @@ PanelKeyCatcher {
   // A level reached from the keyboard starts with its first entry lit; one
   // reached by pointer waits for the pointer, as on open.
   onDepthChanged: Qt.callLater(function () {
-    if (menu.keyboardLevelChange && cursor.count > menu.backStops)
+    if (menu.keyboardLevelChange && cursor.count > menu.backStops) {
       cursor.index = menu.backStops
-    else
+      cursor.byKeys = true
+    } else
       cursor.reset()
     menu.keyboardLevelChange = false
   })
@@ -173,6 +176,7 @@ PanelKeyCatcher {
       height: FoamyStyle.controlHeight
       foreground: FoamyPalette.text
       hasCursor: cursor.at(0) && !menu.atRoot
+      byKeys: menu.cursor.byKeys
       onHovered: cursor.hover(0)
       onClicked: if (!menu.pointerSettling)
         menu.goBack()
@@ -296,6 +300,7 @@ PanelKeyCatcher {
             anchors.fill: parent
             foreground: FoamyPalette.text
             hasCursor: row.stop >= 0 && cursor.at(row.stop)
+            byKeys: menu.cursor.byKeys
             // Separators and disabled entries don't react to the pointer.
             cursorShape: row.stop >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
             onHovered: if (row.stop >= 0)

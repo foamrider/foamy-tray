@@ -136,6 +136,18 @@ ShellRoot {
   function clickRow(row) {
     ev.mouseClick(row, row.width / 2, row.height / 2, Qt.LeftButton, Qt.NoModifier, -1)
   }
+  // The labels ("back" for the back row) of the menu's rows that draw the
+  // keys' cursor (FoamyCursor.byKeys): the cursor with a 1 px accent border.
+  function keysBorders(menuItem) {
+    var found = [];
+    (function walk(item) {
+        if (item.borderSpec !== undefined && item.hasCursor !== undefined && item.visible && item.hasCursor && item.byKeys && item.borderTop > 0 && Qt.colorEqual(item.borderSpec.color, item.accent))
+          found.push(item.parent.label !== undefined ? item.parent.label : "back")
+        for (var i = 0; i < item.children.length; i++)
+          walk(item.children[i])
+      })(menuItem)
+    return found
+  }
   function check(ok, message) {
     if (!ok) {
       finished = true
@@ -632,6 +644,7 @@ ShellRoot {
         break
       test.check(JSON.stringify(m.stops) === "[0,2,4]", "cursor skips the separator and the disabled entry")
       test.check(m.cursor.index === -1, "no row is lit on open")
+      test.check(test.keysBorders(m).length === 0, "no keys' border on open: " + test.keysBorders(m))
       // Menu text is the kit menu's size (FoamyMenu: body), in logical
       // pixels, so it follows the font scale and the monitor's scaling.
       var sizes = [];
@@ -720,8 +733,20 @@ ShellRoot {
         return m.cursor.index === 0 && !m.keyboardLevelChange
       }, "a level reached from the keyboard lights its first entry"))
         break
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Open window"]), "the row a keyboard level change lights shows the keys' border: " + test.keysBorders(m))
       m.moveRequested(0, 1)
       test.check(m.entryAt(m.cursor.index).text === "Stations", "Down reaches the submenu row")
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Stations"]), "Down: the keys' border on the cursor's row only: " + test.keysBorders(m))
+      // The pointer onto another row: the cursor there, no keys' border.
+      var quit = test.menuRow(m, "Quit")
+      ev.mouseMove(quit, quit.width / 2, quit.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+      test.check(m.cursor.index === m.stopFor(quit.index) && test.keysBorders(m).length === 0, "the pointer on Quit: the cursor there, no keys' border: " + m.cursor.index + " " + test.keysBorders(m))
+      // The pointer's cursor on Stations, then the pointer off the menu: Enter
+      // opens the submenu from the keys (see case 38).
+      var stationsRow = test.menuRow(m, "Stations")
+      ev.mouseMove(stationsRow, stationsRow.width / 2, stationsRow.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+      ev.mouseMove(m, m.width / 2, -4, -1, Qt.NoButton, Qt.NoModifier)
+      test.check(m.entryAt(m.cursor.index).text === "Stations" && !m.cursor.byKeys, "the pointer left the cursor on Stations")
       m.activateRequested()
       break
     case 38:
@@ -729,6 +754,8 @@ ShellRoot {
         return t.submenuDepth === 1 && m.entries.length === 2 && m.cursor.index === 1 && !m.keyboardLevelChange
       }, "Enter on a submenu row opens it"))
         break
+      // Enter on the pointer's row: the submenu's first entry is the keys'.
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Radio A"]), "a submenu opened with Enter shows the keys' border on its first entry: " + test.keysBorders(m))
       m.moveRequested(0, -1)
       test.check(m.cursor.index === 0, "Up reaches the back row")
       m.activateRequested()
