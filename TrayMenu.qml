@@ -65,20 +65,23 @@ PanelKeyCatcher {
     return entries[stops[stop - backStops]] || null
   }
 
+  // Whether it changed the level (a submenu or the way back).
   function activate(stop) {
     if (stop < 0)
-      return
+      return false
     if (stop < backStops) {
       goBack()
-      return
+      return true
     }
     var entry = entryAt(stop)
     if (!entry)
-      return
-    if (entry.hasChildren)
+      return false
+    if (entry.hasChildren) {
       goInto(entry)
-    else
-      trigger(entry)
+      return true
+    }
+    trigger(entry)
+    return false
   }
 
   // Reset the scroll before the model swap: the swap destroys the row
@@ -134,9 +137,12 @@ PanelKeyCatcher {
       keyboardLevelChange = false
     }
   }
+  // Only a level change Enter made is the keys': with no lit row, the
+  // flag would light the next level the pointer opens.
   onActivateRequested: {
     keyboardLevelChange = true
-    activate(cursor.index)
+    if (!activate(cursor.index))
+      keyboardLevelChange = false
   }
   onCloseRequested: {
     if (atRoot) {

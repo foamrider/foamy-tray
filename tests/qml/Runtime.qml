@@ -741,6 +741,12 @@ ShellRoot {
       var quit = test.menuRow(m, "Quit")
       ev.mouseMove(quit, quit.width / 2, quit.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       test.check(m.cursor.index === m.stopFor(quit.index) && test.keysBorders(m).length === 0, "the pointer on Quit: the cursor there, no keys' border: " + m.cursor.index + " " + test.keysBorders(m))
+      // The keys back on Quit under the resting pointer; a move inside it takes the cursor back.
+      m.moveRequested(0, -1)
+      m.moveRequested(0, 1)
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Quit"]), "the keys back on the row under the pointer: their border: " + test.keysBorders(m))
+      ev.mouseMove(quit, quit.width / 2 + 3, quit.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+      test.check(m.cursor.index === m.stopFor(quit.index) && test.keysBorders(m).length === 0, "a pointer move inside Quit: no keys' border: " + test.keysBorders(m))
       // The pointer's cursor on Stations, then the pointer off the menu: Enter
       // opens the submenu from the keys (see case 38).
       var stationsRow = test.menuRow(m, "Stations")
@@ -758,6 +764,7 @@ ShellRoot {
       test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Radio A"]), "a submenu opened with Enter shows the keys' border on its first entry: " + test.keysBorders(m))
       m.moveRequested(0, -1)
       test.check(m.cursor.index === 0, "Up reaches the back row")
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["back"]), "Up: the keys' border on the back row: " + test.keysBorders(m))
       m.activateRequested()
       test.check(t.submenuDepth === 0 && t.trayMenuOpen, "Enter on the back row goes back")
       break
@@ -875,6 +882,8 @@ ShellRoot {
         return t.trayMenuOpen && m.entries.length === 5 && m.flick.height > 0 && !t.menuLevelSettling && !!test.menuRow(m, "Stations")
       }, "the first app's menu opens for the pointer"))
         break
+      // Enter with no row lit changes nothing; the click's level is the pointer's (case 71).
+      m.activateRequested()
       test.clickRow(test.menuRow(m, "Stations"))
       break
     case 71:
@@ -882,6 +891,7 @@ ShellRoot {
         return t.submenuDepth === 1 && m.entries.length === 2
       }, "a click on a submenu row opens it"))
         break
+      test.check(test.keysBorders(m).length === 0, "a submenu the pointer opened, after Enter with no row lit: no keys' border: " + test.keysBorders(m))
       m.closeRequested()
       break
     case 72:
