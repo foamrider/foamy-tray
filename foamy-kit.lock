@@ -1,8 +1,8 @@
 # foamy-kit.lock: written by foamy-kit sync.sh; do not edit.
 # Hashes are of each file's body (the file without its stamp line);
 # notices, REVIEW.md and kit/i18n-texts.json are hashed whole. tests/kit-check.sh verifies them.
-version 0.15.2
-source 0d8b998426867de17327abad1fa8e1665f176fcc
+version 0.16.0
+source ee85a48cbc81eeadca3ec1019d3e4754e7221f0a
 components FoamyBoundedCollector,FoamyClickAway,FoamyCursor,FoamyI18n,FoamyIcon,FoamyMotion,FoamyPalette,FoamyPopupCard,FoamyStyle,FoamyText,FoamyWheelScroll
 5079c3e4ecd2ca5399dff48f64327729d8e84916a4c73fbcb9e0491b16014990  .github/workflows/checks.yml
 23adc6c9c393c6f29eab5dcbabc13a27a38abdee1cf78c07efb69879dc28f6f7  .oxlintrc.json
@@ -11,7 +11,7 @@ b04f4e648e7bab0d42d83735e88a4250020233089d0b2fa5dd7264cbf2400bcc  REVIEW.md
 1fc4248ee077efd167203fbef50fa23a2978d6336c490a3a8f8324ac9a979639  kit/FoamyBoundedCollector.qml
 8dcfc8720fe0a2299a6c9c901be2f85bc2f9ba92170697e477d716be9cb9e8cf  kit/FoamyClickAway.qml
 1604f2e9bb6c6e2b05a42d33486a69adbcdb32bf731528ec44ce7aeb2d1814e3  kit/FoamyCursor.qml
-4a5d21c5eb5cf6c398dc3b36b083b47f8febddfd98fc98b900cf21fafb39a1db  kit/FoamyCursorSurface.qml
+0546feee2b2984ff0a6173802dd3812051c3188dd4209c70239b14b4580ec200  kit/FoamyCursorSurface.qml
 ef1cbd050ad9980e584bd165d7a6e3543cfb9da7de868e7a86f16159ff1ecd9d  kit/FoamyI18n.qml
 a541e98f164e6c2e83b493341e50b128ba539dc4f32cf2253fb688731a513c3c  kit/FoamyI18nText.js
 2e3f8de7516e085d5146b3ae08577ef3eecec3cf6ca3cfa6a3da075fa9918e45  kit/FoamyIcon.qml

@@ -85,8 +85,12 @@ Item {
       if (!menu)
         return
       menu.reset()
-      if (preview.previewState === "cursor" || preview.previewState === "submenu")
+      // Both show the cursor as the keys leave it: their accent border.
+      if (preview.previewState === "cursor" || preview.previewState === "submenu") {
+        const keys = menu as Plugin.TrayMenu
         menu.cursor.index = 1
+        keys.cursor.byKeys = true
+      }
     }
   }
 }
