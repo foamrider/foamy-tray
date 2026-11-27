@@ -76,6 +76,8 @@ pinned back row.
 | Tab / Shift-Tab | Open the next / previous app's menu |
 
 Hovering with the pointer moves the same cursor, so one row is lit at a time.
+A row the keys moved the cursor to has a thin accent border; moving the
+pointer takes the cursor back without it.
 Menu entry icons are the app's in-memory images or icon names from your icon
 themes. An entry that names its icon by a file path, or only in the app's own
 icon directory, shows no icon: opening a file the app chose could stall the
