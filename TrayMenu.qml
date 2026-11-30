@@ -32,6 +32,7 @@ PanelKeyCatcher {
   property bool pointerSettling: false
 
   readonly property bool atRoot: depth === 0
+  readonly property string headerTitle: TrayModel.menuLabel(title)
   readonly property var hidden: TrayModel.hiddenRows(entries, atRoot, appTitle)
   readonly property var stops: TrayModel.cursorStops(entries, hidden)
   // Inside a submenu, cursor stop 0 is the pinned back row.
@@ -188,7 +189,7 @@ PanelKeyCatcher {
         menu.goBack()
       Accessible.role: Accessible.Button
       Accessible.name: FoamyI18n.t("Back")
-      Accessible.description: menu.title
+      Accessible.description: menu.headerTitle
 
       FoamyIcon {
         anchors.verticalCenter: parent.verticalCenter
@@ -209,7 +210,7 @@ PanelKeyCatcher {
         textFormat: Text.PlainText
         // Explicit, so a mirrored (RTL) card right-aligns it.
         horizontalAlignment: Text.AlignLeft
-        text: menu.title
+        text: menu.headerTitle
         color: FoamyPalette.text
         font.family: FoamyStyle.fontFamily
         font.pixelSize: FoamyStyle.font.body

@@ -338,52 +338,112 @@ function iconFileSafe(path, output) {
   })
 }
 
-// A menu entry's label on one line. Labels come from the app and may hold
-// line breaks; a row draws one line of text, so a break would spill the
-// rest over the neighbouring rows. Breaks become spaces and the row elides
-// whatever does not fit. Each break run and the whitespace around it become
-// one space. Split and trim, not one /\s*…\s*/ regex: that backtracks over a
-// long run of spaces with no break after it (quadratic), and the label is
-// app-supplied and normalized while the menu opens.
-function menuLabel(value) {
-  var parts = String(value === undefined || value === null ? "" : value).split(/[\r\n\u2028\u2029]+/)
-  if (parts.length === 1)
-    return parts[0]
-  var out = trimSide(parts[0], false, true)
-  for (var i = 1; i < parts.length; i++) {
-    var part = trimSide(parts[i], true, i < parts.length - 1)
-    // A whitespace-only line between two breaks folds into the one space.
-    if (part !== "" || i === parts.length - 1)
-      out += " " + part
-  }
-  return out
+// A menu entry's label on one line, stripped of C0/C1 control characters and
+// capped at MENU_LABEL_MAX code points (ending in "…" when cut) before
+// QQuickText shapes it. Line breaks and the whitespace around them fold into
+// one space; tabs and form feeds become spaces. Scanning stops at
+// MENU_LABEL_SCAN_MAX code units so a megabyte label cannot stall the UI thread.
+var MENU_LABEL_MAX = 200
+var MENU_LABEL_SCAN_MAX = 8192
+
+function isMenuBreak(code) {
+  return code === 10 || code === 13 || code === 0x2028 || code === 0x2029
 }
 
-// `text` without leading (`start`) and/or trailing (`end`) whitespace, one
-// character test at a time: linear, and Quickshell's JS has no
-// trimStart/trimEnd (a /\s+$/ regex would backtrack like the one above).
-function trimSide(text, start, end) {
-  var from = 0
-  var to = text.length
-  while (start && from < to && /\s/.test(text.charAt(from)))
-    from++
-  while (end && to > from && /\s/.test(text.charAt(to - 1)))
-    to--
-  return text.substring(from, to)
+function isMenuControl(code) {
+  return (code <= 0x1f && code !== 9 && code !== 10 && code !== 11 && code !== 12 && code !== 13)
+    || (code >= 0x7f && code <= 0x9f)
+}
+
+function isMenuContinuation(token) {
+  var code = token.charCodeAt(0)
+  return token.length === 1 && ((code >= 0x0300 && code <= 0x036f) || code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f))
+}
+
+function cutMenuChars(chars) {
+  var cut = MENU_LABEL_MAX - 1
+  while (cut > 0 && isMenuContinuation(chars[cut]))
+    cut--
+  return chars.slice(0, cut).join("") + "\u2026"
+}
+
+function menuLabel(value) {
+  var source = value === undefined || value === null ? "" : String(value)
+  var chars = []
+  var ws = []
+  var hadBreak = false
+  var limit = Math.min(source.length, MENU_LABEL_SCAN_MAX)
+  var i = 0
+  while (i < limit) {
+    var code = source.charCodeAt(i)
+    if (isMenuControl(code)) {
+      i++
+      continue
+    }
+    if (isMenuBreak(code)) {
+      hadBreak = true
+      if (chars.length >= MENU_LABEL_MAX)
+        return cutMenuChars(chars)
+      i++
+      continue
+    }
+    if (code === 32 || code === 9 || code === 11 || code === 12 || (code >= 0xa0 && /\s/.test(source.charAt(i)))) {
+      if (!hadBreak && chars.length + ws.length <= MENU_LABEL_MAX)
+        ws.push(code <= 32 ? " " : source.charAt(i))
+      i++
+      continue
+    }
+    var flush = hadBreak ? [" "] : ws
+    ws = []
+    hadBreak = false
+    for (var w = 0; w < flush.length; w++) {
+      if (chars.length === MENU_LABEL_MAX)
+        return cutMenuChars(chars)
+      chars.push(flush[w])
+    }
+    var width = code >= 0xd800 && code <= 0xdbff && i + 1 < source.length
+      && source.charCodeAt(i + 1) >= 0xdc00 && source.charCodeAt(i + 1) <= 0xdfff ? 2 : 1
+    if (chars.length === MENU_LABEL_MAX)
+      return cutMenuChars(chars)
+    chars.push(source.slice(i, i + width))
+    i += width
+  }
+  var tail = hadBreak ? [" "] : ws
+  for (var t = 0; t < tail.length; t++) {
+    if (chars.length === MENU_LABEL_MAX)
+      return cutMenuChars(chars)
+    chars.push(tail[t])
+  }
+  if (i < source.length)
+    return chars.length >= MENU_LABEL_MAX ? cutMenuChars(chars) : chars.join("") + "\u2026"
+  return chars.join("")
 }
 
 // Menu rows the tray hides: the root entry that only repeats the app's name,
-// separators leading the root menu, and the second of adjacent separators.
+// separators before the first visible entry, duplicate consecutive separators,
+// and trailing separators after the last visible entry.
 // `entries` is an array of { text, isSeparator, hasChildren }.
 function hiddenRows(entries, atRoot, appTitle) {
   var hidden = []
   var title = text(appTitle)
+  var seenItem = false
+  var pendingSeparator = -1
   for (var i = 0; i < entries.length; i++) {
     var entry = entries[i] || {}
-    var titleEntry = atRoot && i === 0 && !!entry.hasChildren && text(entry.text) === title
-    var leadingSeparator = atRoot && !!entry.isSeparator && i <= 1
-    var duplicateSeparator = !!entry.isSeparator && i > 0 && !!(entries[i - 1] && entries[i - 1].isSeparator)
-    hidden.push(titleEntry || leadingSeparator || duplicateSeparator)
+    if (atRoot && i === 0 && !!entry.hasChildren && text(entry.text) === title) {
+      hidden.push(true)
+    } else if (entry.isSeparator) {
+      hidden.push(true)
+      if (seenItem && pendingSeparator < 0)
+        pendingSeparator = i
+    } else {
+      if (pendingSeparator >= 0) {
+        hidden[pendingSeparator] = false
+        pendingSeparator = -1
+      }
+      seenItem = true
+      hidden.push(false)
+    }
   }
   return hidden
 }
@@ -433,6 +493,7 @@ if (typeof module !== "undefined") {
     iconFileCommand: iconFileCommand,
     ICON_FILE_OUTPUT_LIMIT: ICON_FILE_OUTPUT_LIMIT,
     iconFileSafe: iconFileSafe,
+    MENU_LABEL_MAX: MENU_LABEL_MAX,
     menuLabel: menuLabel,
     hiddenRows: hiddenRows,
     cursorStops: cursorStops,

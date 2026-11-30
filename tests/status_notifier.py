@@ -113,6 +113,7 @@ def padded_png(png, size):
 for name in (
     "disconnected.png",
     "connected.png",
+    "foamy-symbolic",
     "scaled.png",
     "swap.png",
     "turn-b.png",
@@ -381,8 +382,10 @@ second_menu = Menu(
         # An in-memory icon (icon-data), as most toolkits send, and a label
         # with markup, which the menu must draw as plain text.
         (1, {"label": "<b>Second</b> action", "icon-data": dbus.ByteArray(THEME_PNG.read_bytes())}, []),
-        # A menu taller than any screen, so it scrolls.
-        *[(100 + n, {"label": f"Item {n}"}, []) for n in range(1, 41)],
+        # A menu taller than any screen, so it scrolls, ending with an
+        # oversized label holding C0 control characters.
+        *[(100 + n, {"label": f"Item {n}"}, []) for n in range(1, 40)],
+        (140, {"label": "Item 40\x07\x1b\x7f\u009f " + "Z" * 5000}, []),
     ],
 )
 # Spotify's real menu layout (busctl, read-only).

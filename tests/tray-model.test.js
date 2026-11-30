@@ -85,13 +85,30 @@ const rows = [
   { text: "Exit" }
 ]
 
-test("hides the title entry, leading and duplicate separators at the root", () => {
+test("hides the title entry and leading, duplicate and trailing separators", () => {
   assert.deepEqual(Model.hiddenRows(rows, true, "Steam"), [true, true, false, false, true, false, false])
-})
-
-test("inside a submenu only duplicate separators are hidden", () => {
   assert.deepEqual(Model.hiddenRows(rows, false, "Steam"), [false, false, false, false, true, false, false])
-  assert.deepEqual(Model.hiddenRows(rows, true, "Other app"), [false, true, false, false, true, false, false])
+  // A divider at index 1 stays visible when index 0 is a visible item.
+  assert.deepEqual(Model.hiddenRows(rows, true, "Other app"), [false, false, false, false, true, false, false])
+  assert.deepEqual(
+    Model.hiddenRows([{ text: "Show App" }, { isSeparator: true }, { text: "Quit" }], true, "App"),
+    [false, false, false]
+  )
+  // Multiple leading separators (after a hidden title or at the start) and trailing separators are hidden.
+  assert.deepEqual(
+    Model.hiddenRows(
+      [{ text: "Steam", hasChildren: true }, { isSeparator: true }, { isSeparator: true }, { text: "Store" }, { isSeparator: true }, { isSeparator: true }],
+      true,
+      "Steam"
+    ),
+    [true, true, true, false, true, true]
+  )
+  assert.deepEqual(
+    Model.hiddenRows([{ isSeparator: true }, { text: "Online" }, { isSeparator: true }, { isSeparator: true }, { isSeparator: true }, { text: "Away" }, { isSeparator: true }], false, "Steam"),
+    [true, false, false, true, true, false, true]
+  )
+  assert.deepEqual(Model.hiddenRows([{ isSeparator: true }, { isSeparator: true }], true, "App"), [true, true])
+  assert.deepEqual(Model.hiddenRows([{ text: "Steam", hasChildren: true }, { isSeparator: true }], true, "Steam"), [true, true])
 })
 
 test("the cursor stops on shown, enabled, non-separator rows", () => {
@@ -184,23 +201,37 @@ test("tooltips are the app's text", () => {
   assert.equal(Model.tooltipText({}), "")
 })
 
-test("menu labels stay on one line", () => {
+test("menu labels stay on one line, strip control characters and cap length", () => {
   assert.equal(Model.menuLabel("Quit"), "Quit")
   assert.equal(Model.menuLabel("Offline mode\nsecond line\r\nthird"), "Offline mode second line third")
   assert.equal(Model.menuLabel("a \n\n b\u2028c\u2029d\re"), "a b c d e")
   assert.equal(Model.menuLabel("  _Open  "), "  _Open  ")
   assert.equal(Model.menuLabel(undefined), "")
+  // C0/C1 control characters are stripped; tab/form-feed/vertical-tab become spaces.
+  assert.equal(Model.menuLabel("Open\u0000\u0007\u001b[31m\u007f\u009f window"), "Open[31m window")
+  assert.equal(Model.menuLabel("Open\twindow\vnow\f"), "Open window now ")
   // Same result as the one-regex form it replaces, on edge cases.
   const regexForm = (v) => String(v).replace(/\s*[\r\n\u2028\u2029]+\s*/g, " ")
   for (const label of ["\n", "\n\n", " \n ", "a\n", "\na", " a \n b ", "a\n \n b", "a \n\t\n \nb", "\t\n\u2028 x", "a\r\n", "x\u00a0\ny", "a\n\n\n", "  \n  \n  "]) {
     assert.equal(Model.menuLabel(label), regexForm(label), JSON.stringify(label))
   }
-  // Linear in the label: a long run of spaces with no break after it took
-  // seconds with the regex (80 000 spaces: about 4 s), and the menu waits.
+  // Labels are bounded to MENU_LABEL_MAX code points, ending in "…" when cut,
+  // without splitting surrogate pairs or leaving trailing combining marks.
+  assert.equal(Model.MENU_LABEL_MAX, 200)
+  assert.equal(Model.menuLabel("A".repeat(200)), "A".repeat(200))
+  assert.equal(Model.menuLabel("A".repeat(201)), "A".repeat(199) + "…")
+  assert.equal(Model.menuLabel("A".repeat(199) + "😀"), "A".repeat(199) + "😀")
+  assert.equal(Model.menuLabel("A".repeat(199) + "😀B"), "A".repeat(199) + "…")
+  assert.equal(Model.menuLabel("A".repeat(198) + "e\u0301B"), "A".repeat(198) + "…")
+  assert.equal(Model.menuLabel("Item\n" + " ".repeat(500) + "X"), "Item X")
+  // Bounded work and output on huge app-supplied labels.
   const started = Date.now()
-  assert.equal(Model.menuLabel("Item" + " ".repeat(400000) + "X").length, 400005)
-  assert.equal(Model.menuLabel("Item\n" + " ".repeat(400000) + "X"), "Item X")
-  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`)
+  const hugeSpaces = Model.menuLabel("Item" + " ".repeat(400000) + "X")
+  assert.equal([...hugeSpaces].length, Model.MENU_LABEL_MAX)
+  assert.ok(hugeSpaces.endsWith("…"))
+  const hugeBreakSpaces = Model.menuLabel("Item\n" + " ".repeat(400000) + "X")
+  assert.ok([...hugeBreakSpaces].length <= Model.MENU_LABEL_MAX && hugeBreakSpaces.endsWith("…"))
+  assert.ok(Date.now() - started < 100, `took ${Date.now() - started} ms`)
   assert.equal(Model.menuLabel(null), "")
   assert.equal(Model.menuLabel(3), "3")
 })

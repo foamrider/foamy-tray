@@ -18,6 +18,8 @@ BarWidget {
   property bool trayMenuOpen: false
   property var activeTrayItem: null
   property var activeTrayAnchor: null
+  property var menuTooltipSuppressedAnchor: null
+  readonly property var hostBar: bar
   // The 4.5 bar puts its open-panel mark under this item: the icon whose
   // menu is open, not the middle of the whole tray. It stays named while a
   // closed menu's card fades out, as the bar fades the mark out with it.
@@ -213,6 +215,13 @@ BarWidget {
       openers[i].opener.destroy()
   }
 
+  function clearTrayMenu() {
+    reanchorAfterLayout.stop()
+    resetTrayMenu()
+    activeTrayItem = null
+    activeTrayAnchor = null
+  }
+
   function enterSubmenu(entry, title) {
     var opener = submenuOpenerComponent.createObject(root, {
       menu: entry
@@ -240,6 +249,8 @@ BarWidget {
 
   function close() {
     trayMenuOpen = false
+    if (!trayMenuPopup.visible)
+      clearTrayMenu()
   }
 
   // An app that quits or turns passive takes its icon with it. Close its
@@ -247,6 +258,25 @@ BarWidget {
   // anchored to the whole tray and without the open-panel mark.
   onTrayItemsChanged: if (trayMenuOpen && trayItems.indexOf(activeTrayItem) < 0)
     close()
+
+  function hideTooltipFor(target) {
+    if (hostBar && target && typeof hostBar.hideTooltip === "function")
+      hostBar.hideTooltip(target)
+  }
+
+  function syncActiveMenuAnchor() {
+    var next = trayMenuOpen ? activeTrayAnchor : null
+    if (menuTooltipSuppressedAnchor === next)
+      return
+    if (menuTooltipSuppressedAnchor)
+      menuTooltipSuppressedAnchor.menuOpen = false
+    menuTooltipSuppressedAnchor = next
+    if (next)
+      next.menuOpen = true
+  }
+
+  onTrayMenuOpenChanged: syncActiveMenuAnchor()
+  onActiveTrayAnchorChanged: syncActiveMenuAnchor()
 
   // An app without a DBusMenu has no menu to open. Quickshell's
   // item.display() only logs "No menu present" for it and never calls the
@@ -264,6 +294,7 @@ BarWidget {
     activeTrayItem = item
     activeTrayAnchor = anchorItem
     trayMenuOpen = true
+    hideTooltipFor(anchorItem)
     // A card that is still shown (open, or fading out after a close) is not
     // anchored again as it opens, so give it the new icon's place.
     if (shown)
@@ -406,9 +437,13 @@ BarWidget {
     // Repeater replaces every icon, and the old icon the menu was anchored
     // to is gone. Anchor the menu to its app's new icon.
     onItemAdded: function (index, item) {
-      if (root.trayItems[index] !== root.activeTrayItem)
+      if (!root.activeTrayItem || root.trayItems[index] !== root.activeTrayItem)
         return
       root.activeTrayAnchor = item
+    }
+    onItemRemoved: function (index, item) {
+      if (item === root.menuTooltipSuppressedAnchor)
+        root.menuTooltipSuppressedAnchor = null
     }
     TrayItem {
       required property int index
@@ -470,8 +505,8 @@ BarWidget {
     // two have different geometry. Wait for the fade to actually finish.
     // Switching to a different tray item still resets immediately, from
     // openTrayMenu() itself.
-    onVisibleChanged: if (!visible)
-      root.resetTrayMenu()
+    onVisibleChanged: if (!visible && !root.trayMenuOpen)
+      root.clearTrayMenu()
     // Ordinary tray menus may use the available screen height (the card caps
     // itself there), so Steam doesn't scroll when every row fits.
     onOpenChanged: if (open)
@@ -508,6 +543,7 @@ BarWidget {
     property bool monochrome: false
     property bool attention: false
     readonly property bool recolor: monochrome || TrayModel.iconIsSymbolic(icon)
+    readonly property bool recolorWithEffect: recolor && GraphicsInfo.api !== GraphicsInfo.Software
 
     Image {
       id: trayIconImage
@@ -518,15 +554,16 @@ BarWidget {
       sourceSize.width: Math.round(Math.min(width, height) * Screen.devicePixelRatio)
       sourceSize.height: Math.round(Math.min(width, height) * Screen.devicePixelRatio)
       source: root.trayIconSource(trayIconRoot.icon)
-      // Kept as a hidden layer so the effect can sample it as a texture.
-      visible: !trayIconRoot.recolor
-      layer.enabled: trayIconRoot.recolor
+      // Kept as a hidden layer only when MultiEffect can sample and draw it;
+      // the software renderer draws nothing for MultiEffect.
+      visible: !trayIconRoot.recolorWithEffect
+      layer.enabled: trayIconRoot.recolorWithEffect
     }
 
     MultiEffect {
       anchors.fill: trayIconImage
       source: trayIconImage
-      visible: trayIconRoot.recolor
+      visible: trayIconRoot.recolorWithEffect
       colorization: 1.0
       colorizationColor: root.foreground
     }
@@ -546,6 +583,7 @@ BarWidget {
     id: trayItemRoot
 
     required property var modelData
+    property bool menuOpen: false
     readonly property string connectionIcon: TrayModel.warpConnectionIcon(modelData)
     // Special cases are matched by the item's id or title (TrayModel.js),
     // never by its tooltip.
@@ -633,6 +671,6 @@ BarWidget {
       }
     }
 
-    readonly property bool tooltipHovered: visible && opacity > 0 && mouseArea.containsMouse
+    readonly property bool tooltipHovered: visible && opacity > 0 && mouseArea.containsMouse && !menuOpen
   }
 }

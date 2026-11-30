@@ -56,8 +56,9 @@ TRAY_ERRORS = ("No menu present", "Could not load icon")
 # kills its parent (timeout) with SIGKILL; "held-" logs "stat held <name>"
 # and waits until $FOAMY_TRAY_STAT_GATE lists the name (the test holds a
 # check, or leaves it to time out).
-FAKE_STAT = r"""#!/usr/bin/env -S python3 -I
-import os
+FAKE_STAT = (
+    f"#!{sys.executable} -I\n"
+    + r"""import os
 import shutil
 import signal
 import subprocess
@@ -98,6 +99,7 @@ if name.startswith("held-"):
         time.sleep(0.02)
 sys.exit(result.returncode)
 """
+)
 
 
 def transform_bar(text):
@@ -190,6 +192,66 @@ def compose(shots, line, theme):
     return name
 
 
+def _unfilter_png_byte(filt, raw_byte, left, up, up_left):
+    if filt == 1:
+        return (raw_byte + left) & 0xFF
+    if filt == 2:
+        return (raw_byte + up) & 0xFF
+    if filt == 3:
+        return (raw_byte + ((left + up) >> 1)) & 0xFF
+    if filt == 4:
+        pred = left + up - up_left
+        pa, pb, pc = abs(pred - left), abs(pred - up), abs(pred - up_left)
+        base = left if pa <= pb and pa <= pc else (up if pb <= pc else up_left)
+        return (raw_byte + base) & 0xFF
+    return raw_byte
+
+
+def visible_png_pixels(path):
+    """Count pixels with alpha > 0 in an 8-bit RGB or RGBA PNG written by Qt."""
+    data = Path(path).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path}: not a PNG")
+    pos, width, height, color_type, idat = 8, 0, 0, -1, bytearray()
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        chunk = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", chunk)
+            if depth != 8 or color_type not in (2, 6):
+                raise ValueError(f"{path}: unsupported PNG depth={depth} color_type={color_type}")
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+    if color_type == 2:
+        return width * height
+    stride = width * 4
+    raw = zlib.decompress(bytes(idat))
+    prev = bytearray(stride)
+    visible = 0
+    for row_index in range(height):
+        offset = row_index * (1 + stride)
+        filt = raw[offset]
+        cur = bytearray(raw[offset + 1 : offset + 1 + stride])
+        for x in range(stride):
+            left = cur[x - 4] if x >= 4 else 0
+            up_left = prev[x - 4] if x >= 4 else 0
+            cur[x] = _unfilter_png_byte(filt, cur[x], left, prev[x], up_left)
+        visible += sum(1 for a in range(3, stride, 4) if cur[a] > 0)
+        prev = cur
+    return visible
+
+
+def symbolic_icon_problems(out_dir):
+    """Verify the grabbed -symbolic tray icon rendered visible pixels under
+    the harness's software renderer."""
+    grab = Path(out_dir) / "symbolic-icon.png"
+    if not grab.is_file():
+        return ["symbolic tray icon grab symbolic-icon.png was not written"]
+    visible = visible_png_pixels(grab)
+    return [] if visible > 0 else ["symbolic tray icon rendered 0 visible pixels under software rendering"]
+
+
 def icon_check_problems(log):
     """The tray logs each check of an icon file that fails. Runtime.qml prints
     "FOAMY EXPECT CHECK FAILURE <file name> <reason>" for each one it causes;
@@ -274,12 +336,14 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             fixture.wait(timeout=5)
     host_commands = run.host_commands()
     check_problems = icon_check_problems(run.log)
+    symbolic_problems = symbolic_icon_problems(run.out) if "FOAMY DONE" in run.log else []
     run.ok = (
         "FOAMY DONE" in run.log
         and "FOAMY FAIL" not in run.log
         and not any(marker in run.log for marker in harness.FAILURE_MARKERS + TRAY_ERRORS)
         and not host_commands
         and not check_problems
+        and not symbolic_problems
     )
     result = next(
         (line.split("FOAMY RESULT ", 1)[1] for line in run.log.splitlines() if "FOAMY RESULT" in line), "no result"
@@ -288,11 +352,8 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
     print(f"{'PASS' if ok else 'FAIL'} runtime {host_name} ({theme}): {result}")
     if not ok:
         errors = [line for line in run.log.splitlines() if any(marker in line for marker in TRAY_ERRORS)]
-        print(
-            "\n".join(
-                "    " + line for line in (run.failures() + errors + check_problems or run.log.splitlines()[-40:])
-            )
-        )
+        problems = run.failures() + errors + check_problems + symbolic_problems
+        print("\n".join("    " + line for line in (problems or run.log.splitlines()[-40:])))
         for line in host_commands:
             print(f"    host command run: {line}")
         # The log is in run.base; the socket directory holds only dead sockets.

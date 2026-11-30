@@ -50,6 +50,7 @@ ShellRoot {
   // Of the two apps whose icon files the test names, the one first in the
   // tray (its id), for the check's turns.
   property string turnFirst: ""
+  property bool symbolicGrabbed: false
   readonly property string shots: Quickshell.env("FOAMY_TRAY_SHOTS") || ""
   readonly property string theme: Quickshell.env("FOAMY_TRAY_THEME") || "dark"
   readonly property bool flipsTheme: !shots && theme !== "light"
@@ -326,7 +327,7 @@ ShellRoot {
   // The icon of app `id` shows its file `relative`.
   function fileIconShows(t, id, relative) {
     var image = appImage(t, id)
-    return !!image && image.status === Image.Ready && String(image.source) === "image://icon/" + homeIcon(relative)
+    return !!image && image.visible && image.status === Image.Ready && String(image.source) === "image://icon/" + homeIcon(relative)
   }
   // The tray has refused the icon file `relative` of app `id`, and its
   // slot is empty.
@@ -807,6 +808,16 @@ ShellRoot {
       test.check(marked.length === 1 && marked[0].contentWidth >= labelMetrics.width - 1, "a menu label with markup is drawn as plain text: " + marked.map(function (l) {
         return l.contentWidth + " of " + labelMetrics.width + " px"
       }))
+      var capped = [];
+      (function walk(item) {
+          if (item.contentWidth !== undefined && String(item.text).indexOf("Item 40") === 0)
+            capped.push(item.text)
+          for (var i = 0; i < item.children.length; i++)
+            walk(item.children[i])
+        })(m)
+      test.check(capped.length === 1 && capped[0].length === TrayModel.MENU_LABEL_MAX && capped[0].indexOf("Item 40 ZZZ") === 0 && capped[0].slice(-1) === "…", "an oversized menu label with control characters is bounded before QQuickText shapes it: " + JSON.stringify(capped.map(function (l) {
+        return l.length + ":" + l.slice(0, 12) + "…" + l.slice(-2)
+      })))
       test.shot("tab")
       break
     case 42:
@@ -937,10 +948,15 @@ ShellRoot {
         return !t.menuPopup.visible && t.submenuDepth === 0 && m.cursor.index === -1
       }, "a closed menu resets when its fade ends"))
         break
+      test.check(t.activeTrayItem === null && t.activeTrayAnchor === null && t.activeTrayAnchorPlace === "" && m.entries.length === 0, "a closed menu releases its active item, anchor and opener")
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
       break
     case 52:
-      test.check(t.trayMenuOpen && t.submenuDepth === 0 && m.cursor.index === -1 && m.entries.length === 5, "reopening starts unlit at the top")
+      if (!test.settle(function () {
+        return t.trayMenuOpen && m.entries.length === 5
+      }, "reopening loads the app's entries again"))
+        break
+      test.check(t.submenuDepth === 0 && m.cursor.index === -1, "reopening starts unlit at the top")
       m.closeRequested()
       break
     case 53:
@@ -1188,10 +1204,26 @@ ShellRoot {
       test.check(bar.tooltipText.indexOf("<b>Second</b> AAA") === 0 && hoverLines.length <= FoamyText.TOOLTIP_LINES && hoverLines.every(function (line) {
         return line.length <= FoamyText.TOOLTIP_CHARS
       }), "a hovered app's oversized tooltip reaches the host bounded: " + hoverLines.length + " lines, " + bar.tooltipText.length + " chars")
+      var hoveredSecond = t.trayAnchor(test.appIndex(t, "foamy-second"))
+      test.clickIcon(test.appIndex(t, "foamy-second"), Qt.RightButton)
+      test.check(t.trayMenuOpen && !bar.tooltipShown && bar.tooltipTarget === null, "opening an icon's menu hides its tooltip")
+      test.check(!hoveredSecond.tooltipHovered, "an icon suppresses tooltipHovered while its menu is open")
+      bar.showTooltip(hoveredSecond, t.trayTooltip(t.trayItems[test.appIndex(t, "foamy-second")]))
+      test.check(!bar.tooltipShown && bar.tooltipTarget === null && bar.pendingTooltipTarget === null, "hovering an icon whose menu is open schedules no tooltip")
+      t.close()
+      test.check(!t.trayMenuOpen && hoveredSecond.tooltipHovered, "closing the menu restores tooltipHovered while the pointer stays on the icon")
+      test.stage = 150
+      break
+    case 150:
+      if (!test.settle(function () {
+        return !t.menuPopup.visible
+      }, "the menu opened over the hovered icon closes"))
+        break
       test.clickIcon(test.plain, Qt.RightButton)
       test.check(!t.trayMenuOpen && !t.menuPopup.open, "right-click on it opens no menu card")
       test.clickIcon(test.plain, Qt.LeftButton)
       test.clickIcon(test.plain, Qt.MiddleButton)
+      test.stage = 63
       break
     case 63:
       // D-Bus keeps one connection's calls in order: once the middle-click's
@@ -1274,6 +1306,7 @@ ShellRoot {
         return !!t.trayAnchor(test.appIndex(t, "foamy-path-icon")) && !!t.trayAnchor(test.appIndex(t, "foamy-dir-icon")) && t.iconFileAnswers[test.fifoIcon("path-icon.png")] !== undefined
       }, "two apps whose tray icons name files join the tray, and the tray has checked the file named by its path"))
         break
+      test.check(test.eventLog().indexOf("stat ran path-icon.png") !== -1, "the stand-in for stat checked the file named by its path")
       // As above, an open would be logged before the shell went on.
       var opened = ["/org/foamy/PathIcon", "/org/foamy/DirIcon"].filter(function (app) {
         return test.eventLog().indexOf(app + " - icon opened") !== -1
@@ -1295,6 +1328,7 @@ ShellRoot {
         return "a regular PNG in a folder the user owns stays empty: " + test.fileIconState(t, "foamy-file-icon", "tray-icons/disconnected.png")
       }))
         break
+      test.check(test.eventLog().indexOf("stat ran disconnected.png") !== -1, "the stand-in for stat checked the user-owned PNG")
       // The app names a PNG that only root can change, as WARP's are.
       status.setText(test.activeApps(7, "root-icons/disconnected.png"))
       break
@@ -1305,7 +1339,29 @@ ShellRoot {
         return "the icon follows the app to a regular PNG that only root can change, and draws it: " + test.fileIconState(t, "foamy-file-icon", "root-icons/disconnected.png")
       }))
         break
+      status.setText(test.activeApps(7, "root-icons/foamy-symbolic"))
+      test.stage = 151
+      break
+    case 151:
+      if (!test.settle(function () {
+        return test.fileIconShows(t, "foamy-file-icon", "root-icons/foamy-symbolic")
+      }, function () {
+        return "a -symbolic tray icon stays visible under the software renderer: " + test.fileIconState(t, "foamy-file-icon", "root-icons/foamy-symbolic")
+      }))
+        break
+      var symAnchor = t.trayAnchor(test.appIndex(t, "foamy-file-icon"))
+      test.check(TrayModel.iconIsSymbolic(symAnchor.connectionIcon) && symAnchor.GraphicsInfo.api === GraphicsInfo.Software, "the -symbolic tray icon runs under the software renderer")
+      symAnchor.grabToImage(function (image) {
+        test.symbolicGrabbed = image.saveToFile(Quickshell.env("FOAMY_OUT") + "/symbolic-icon.png")
+      })
+      break
+    case 152:
+      if (!test.settle(function () {
+        return test.symbolicGrabbed
+      }, "the -symbolic tray icon's pixels are grabbed"))
+        break
       status.setText(test.activeApps(7, "root-icons/folder.png"))
+      test.stage = 102
       break
     case 102:
       if (!test.settle(function () {
