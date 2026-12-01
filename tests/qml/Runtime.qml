@@ -20,16 +20,8 @@ import "plugin/kit/FoamyText.js" as FoamyText
 // buttons and hover on the icons, the glyphs setting, and the menu's
 // keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
 // activation and reset on close, real mouse clicks on a submenu row and an
-// entry, an app without a DBusMenu, an app drawn as a glyph whose icon
-// names a FIFO, apps whose tray icons name FIFOs by path and in their
-// own icon directory, a WARP-like app whose tray icon is a file named by
-// its path (a PNG in a folder the user owns; PNGs that only root can
-// change, through tests/runtime.py's stand-in for stat; a symlink, a
-// folder, a file over the size limit, a PNG with a FIFO at its @2x name, a
-// file swapped for a FIFO while not named, a held check, two apps taking
-// turns, checks that time out, are killed, print too much or cannot
-// start), WARP's attention icon, a bar built while apps name icon files,
-// and no check for an app drawn as a glyph.
+// entry, trusted theme and in-memory menu artwork, rejected client files,
+// pixmap fallbacks, and WARP connection and attention indicators.
 ShellRoot {
   id: test
   property int checks: 0
@@ -47,10 +39,10 @@ ShellRoot {
   property int second: 1
   property int spotify: -1
   property int plain: -1
-  // Of the two apps whose icon files the test names, the one first in the
-  // tray (its id), for the check's turns.
-  property string turnFirst: ""
-  property bool symbolicGrabbed: false
+  property string lastBarShot: ""
+  property int warpIndex: 0
+  readonly property var warpIcons: ["connected", "disconnected", "attention", "attention_disconnected"]
+  property bool monochromeGrabbed: false
   readonly property string shots: Quickshell.env("FOAMY_TRAY_SHOTS") || ""
   readonly property string theme: Quickshell.env("FOAMY_TRAY_THEME") || "dark"
   readonly property bool flipsTheme: !shots && theme !== "light"
@@ -275,71 +267,27 @@ ShellRoot {
     events.waitForJob()
     return events.text()
   }
-  // Icon files of the run: the fixture's FIFOs beside the events file, and
-  // the WARP-like app's icons in the run's home, in a folder the user owns
-  // ("tray-icons/…") or in the one that the stand-in for stat shows as
-  // owned by root ("root-icons/…"; tests/runtime.py, status_notifier.py).
-  function fifoIcon(name) {
-    return Quickshell.env("FOAMY_TRAY_EVENTS").replace(/[^/]*$/, "") + "fifo-icons/" + name
+  function anchorFor(t, id) {
+    return t ? t.trayAnchor(appIndex(t, id)) : null
   }
-  function homeIcon(relative) {
-    return Quickshell.env("HOME") + "/" + relative
+  function showsImage(t, id, source) {
+    var anchor = anchorFor(t, id)
+    if (!anchor)
+      return false
+    var images = iconParts(anchor).images
+    return images.length === 1 && String(images[0].source) === source && images[0].status === (source ? Image.Ready : Image.Null)
   }
-  // The status lines of the first `count` apps, all active, and the
-  // WARP-like app's line naming its icon file `relative` to the home.
-  function activeApps(count, relative) {
-    return "Active\n".repeat(count) + "Active " + relative + "\n"
-  }
-  // The status lines with both apps that name icon files: the WARP-like
-  // app's and the WARP app's file, each relative to the home.
-  function bothApps(fileRelative, warpRelative) {
-    return activeApps(7, fileRelative) + "Active " + warpRelative + "\n"
-  }
-  // The same by turn: the app first in the tray names `first`.
-  function turnApps(first, second) {
-    return turnFirst === "foamy-file-icon" ? bothApps(first, second) : bothApps(second, first)
-  }
-  function turnSecond() {
-    return turnFirst === "foamy-file-icon" ? "foamy-warp" : "foamy-file-icon"
-  }
-  // The Image in a tray icon, also when it is hidden as the source of its
-  // recoloured copy (WARP).
-  function iconImage(item) {
-    if (item.sourceSize !== undefined && item.fillMode !== undefined)
-      return item
-    for (var i = 0; i < item.children.length; i++) {
-      var found = iconImage(item.children[i])
-      if (found)
-        return found
-    }
-    return null
-  }
-  function appImage(t, id) {
-    var anchor = t ? t.trayAnchor(appIndex(t, id)) : null
-    return anchor ? iconImage(anchor) : null
-  }
-  // What the tray does with the icon file `relative` of app `id`: the
-  // Image's source and status, and the check's answer.
-  function fileIconState(t, id, relative) {
-    var image = appImage(t, id)
-    return image ? "source " + image.source + ", status " + image.status + ", answer " + t.iconFileAnswers[homeIcon(relative)] : "no icon"
-  }
-  // The icon of app `id` shows its file `relative`.
-  function fileIconShows(t, id, relative) {
-    var image = appImage(t, id)
-    return !!image && image.visible && image.status === Image.Ready && String(image.source) === "image://icon/" + homeIcon(relative)
-  }
-  // The tray has refused the icon file `relative` of app `id`, and its
-  // slot is empty.
-  function fileIconRefused(t, id, relative) {
-    var image = appImage(t, id)
-    return t.iconFileAnswers[homeIcon(relative)] === false && !!image && String(image.source) === ""
-  }
-  // How many checks of the file `name` the stand-in for stat has held.
-  function holds(name) {
-    return eventLog().split("\n").filter(function (line) {
-      return line === "stat held " + name
-    }).length
+  function warpMatches(t, glyph, attention) {
+    var anchor = anchorFor(t, "foamy-warp")
+    if (!anchor)
+      return false
+    var parts = iconParts(anchor)
+    var dot = anchor.children.find(function (item) {
+      return item.objectName === "warpAttentionDot"
+    })
+    return !!dot && dot.visible === attention && parts.images.length === 0 && parts.glyphs.length > 0 && parts.glyphs.every(function (item) {
+      return item.text === glyph
+    })
   }
   // Screenshots (tests/runtime.py --shots): the bar window and the menu card,
   // composed by the script at the card's anchor rect.
@@ -363,6 +311,7 @@ ShellRoot {
       var card = popup.cardItem
       if (!t.trayMenuOpen || !card) {
         console.log("FOAMY SHOT " + name + " " + barPath + " - 0 0 " + Math.round(at.x) + " " + Math.round(at.y))
+        test.lastBarShot = name
         return
       }
       card.grabToImage(function (cardImage) {
@@ -476,14 +425,6 @@ ShellRoot {
     path: Quickshell.env("FOAMY_TRAY_EVENTS")
     blockLoading: true
     printErrors: false
-  }
-  // The names whose held check the stand-in for stat lets go (tests/runtime.py).
-  FileView {
-    id: statGate
-    path: Quickshell.env("FOAMY_TRAY_STAT_GATE")
-    onSaveFailed: function (error) {
-      test.check(false, "writing the stand-in's gate file failed: " + FileViewError.toString(error))
-    }
   }
   readonly property var lightTheme: ({
       "bar.background": "#fafafa",
@@ -611,7 +552,7 @@ ShellRoot {
     case 31:
       if (!test.settle(function () {
         test.first = test.appIndex(t, "foamy-test")
-        test.second = test.appIndex(t, "foamy-second")
+        test.second = test.appIndex(t, "asterisk")
         return t.trayItems.length === 2 && test.first >= 0 && test.second >= 0 && !!t.trayItems[test.first].menu
       }, "two apps with menus are shown"))
         break
@@ -666,15 +607,8 @@ ShellRoot {
       test.check(labels.length === 1 && labels[0].lineCount === 1 && labels[0].height <= FoamyStyle.controlHeight && labels[0].text === "Offline mode second line third line", "a multi-line app label stays on its row: " + labels.map(function (l) {
         return l.lineCount + " lines, " + l.height + " px"
       }))
-      // The app's menu icons name FIFOs by path and through its
-      // IconThemePath; opening either blocks the shell, so the menu opening
-      // at all is the main check. Only a name the icon theme has keeps its
-      // icon, without the app's path. tests/runtime.py installs
-      // foamy-theme-icon, but offscreen Qt has no icon search paths, so
-      // there the theme finds nothing and no entry keeps an icon.
       var icons = test.menuIconSources(m)
-      var themed = Quickshell.hasThemeIcon("foamy-theme-icon") ? ["image://icon/foamy-theme-icon"] : []
-      test.check(JSON.stringify(icons) === JSON.stringify(themed), "menu icons keep names the icon theme has: [" + icons + "]")
+      test.check(JSON.stringify(icons) === JSON.stringify(["image://icon/plus"]), "only the installed theme icon reaches a menu image: " + icons)
       test.check(t.openPanelIndicatorItem === t.trayAnchor(test.first), "open-panel mark targets the clicked icon")
       var slot = test.slotFor("foamy.tray")
       test.check(slot.panelIndicatorItem === t.trayAnchor(test.first), "the bar reads openPanelIndicatorItem")
@@ -1191,24 +1125,24 @@ ShellRoot {
         return !t.menuPopup.visible && Math.abs(slot.width - slot.implicitWidth) < 0.5 && slot.x + slot.width <= slot.parent.width + 0.5
       }, "the bar is still before an icon is hovered"))
         break
-      var secondIcon = t.trayAnchor(test.appIndex(t, "foamy-second"))
+      var secondIcon = t.trayAnchor(test.appIndex(t, "asterisk"))
       ev.mouseMove(secondIcon, secondIcon.width / 2, secondIcon.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       break
     case 62:
       // The host shows a tooltip only while the icon reports the hover.
       if (!test.settle(function () {
-        return bar.tooltipShown && bar.tooltipTarget === t.trayAnchor(test.appIndex(t, "foamy-second"))
+        return bar.tooltipShown && bar.tooltipTarget === t.trayAnchor(test.appIndex(t, "asterisk"))
       }, "hovering an icon shows its tooltip through the host"))
         break
       var hoverLines = bar.tooltipText.split("\n")
       test.check(bar.tooltipText.indexOf("<b>Second</b> AAA") === 0 && hoverLines.length <= FoamyText.TOOLTIP_LINES && hoverLines.every(function (line) {
         return line.length <= FoamyText.TOOLTIP_CHARS
       }), "a hovered app's oversized tooltip reaches the host bounded: " + hoverLines.length + " lines, " + bar.tooltipText.length + " chars")
-      var hoveredSecond = t.trayAnchor(test.appIndex(t, "foamy-second"))
-      test.clickIcon(test.appIndex(t, "foamy-second"), Qt.RightButton)
+      var hoveredSecond = t.trayAnchor(test.appIndex(t, "asterisk"))
+      test.clickIcon(test.appIndex(t, "asterisk"), Qt.RightButton)
       test.check(t.trayMenuOpen && !bar.tooltipShown && bar.tooltipTarget === null, "opening an icon's menu hides its tooltip")
       test.check(!hoveredSecond.tooltipHovered, "an icon suppresses tooltipHovered while its menu is open")
-      bar.showTooltip(hoveredSecond, t.trayTooltip(t.trayItems[test.appIndex(t, "foamy-second")]))
+      bar.showTooltip(hoveredSecond, t.trayTooltip(t.trayItems[test.appIndex(t, "asterisk")]))
       test.check(!bar.tooltipShown && bar.tooltipTarget === null && bar.pendingTooltipTarget === null, "hovering an icon whose menu is open schedules no tooltip")
       t.close()
       test.check(!t.trayMenuOpen && hoveredSecond.tooltipHovered, "closing the menu restores tooltipHovered while the pointer stays on the icon")
@@ -1281,325 +1215,59 @@ ShellRoot {
         break
       Commons.Color.shellValues = {}
       test.configure("right", true)
-      // A Steam-like app joins: the tray draws it as a glyph, and its icon
-      // names a FIFO.
-      status.setText("Active\nActive\nActive\nActive\nActive\n")
+      status.setText("Active\n".repeat(8) + "Active connected.png\n")
       break
     case 67:
       if (!test.settle(function () {
-        var anchor = t.trayAnchor(test.appIndex(t, "steam"))
-        var parts = anchor ? test.iconParts(anchor) : null
-        return !!parts && parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{f1b6}"
-      }, "a Steam-like app is drawn as a glyph"))
+        return t.trayItems.length === 9 && test.showsImage(t, "warp-themed", "image://icon/plus")
+      }, "all nine apps join and the monochrome theme icon is drawn"))
         break
-      // An Image loads its source as the icon is made, and the fixture logs
-      // an open of the file before the shell can go on.
-      test.check(test.eventLog().indexOf("/org/foamy/Steam - icon opened") === -1, "an app drawn as a glyph does not open the icon file it names")
-      // Two apps join whose tray icons are FIFOs: one names it by its path,
-      // one by a name that only its own icon directory has.
-      status.setText("Active\nActive\nActive\nActive\nActive\nActive\nActive\n")
+      test.check(test.showsImage(t, "foamy-path-icon", "") && test.showsImage(t, "foamy-dir-icon", ""), "both an absolute path and an app-only icon name leave the image empty")
+      test.check(test.showsImage(t, "asterisk", "image://icon/asterisk"), "a deferred pixmap uses the installed theme icon matching its tray ID")
+      var generic = test.iconParts(test.anchorFor(t, "foamy-plain"))
+      test.check(generic.glyphs.length > 0 && generic.images.length === 0, "a deferred pixmap without a matching theme icon has a visible fallback")
+      var steamParts = test.iconParts(test.anchorFor(t, "steam"))
+      test.check(steamParts.images.length === 0 && steamParts.glyphs[0].text === "\u{f1b6}", "Steam keeps its glyph when its icon names a file")
+      var monochrome = test.anchorFor(t, "warp-themed")
+      test.check(monochrome.GraphicsInfo.api === GraphicsInfo.Software, "the monochrome theme icon uses software rendering")
+      monochrome.grabToImage(function (image) {
+        test.monochromeGrabbed = image.saveToFile(Quickshell.env("FOAMY_OUT") + "/monochrome-icon.png")
+      })
       break
     case 68:
-      // The tray checks a file named by its path before it opens it: wait
-      // for its answer, so that an open after it would be logged too.
+      var state = test.warpIcons[test.warpIndex]
       if (!test.settle(function () {
-        return !!t.trayAnchor(test.appIndex(t, "foamy-path-icon")) && !!t.trayAnchor(test.appIndex(t, "foamy-dir-icon")) && t.iconFileAnswers[test.fifoIcon("path-icon.png")] !== undefined
-      }, "two apps whose tray icons name files join the tray, and the tray has checked the file named by its path"))
+        return test.monochromeGrabbed && test.warpMatches(t, ["\u{f0c1}", "\u{f127}", "\u{f0c1}", "\u{f127}"][test.warpIndex], test.warpIndex >= 2)
+      }, "WARP draws its " + state + " connection glyph and badge state"))
         break
-      test.check(test.eventLog().indexOf("stat ran path-icon.png") !== -1, "the stand-in for stat checked the file named by its path")
-      // As above, an open would be logged before the shell went on.
-      var opened = ["/org/foamy/PathIcon", "/org/foamy/DirIcon"].filter(function (app) {
-        return test.eventLog().indexOf(app + " - icon opened") !== -1
-      })
-      test.check(opened.length === 0, "a tray icon that names a file, by its path or in the app's icon directory, is not opened: " + JSON.stringify(opened))
-      var drawn = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test"))).images
-      test.check(drawn.length === 1 && drawn[0].status === Image.Ready, "an app's in-memory tray icon is still drawn: " + drawn.map(function (image) {
-        return image.source + " status " + image.status
-      }))
-      // A WARP-like app joins: its tray icon is only the path of a PNG in a
-      // folder the user owns.
-      status.setText(test.activeApps(7, "tray-icons/disconnected.png"))
-      test.stage = 100
+      test.shot("warp-" + state)
+      break
+    case 69:
+      // A grab is asynchronous. Keep the item and its state until the frame is saved.
+      if (test.shots && !test.settle(function () {
+        return test.lastBarShot === "warp-" + test.warpIcons[test.warpIndex]
+      }, "the bar frame is saved before the reported WARP state changes"))
+        break
+      if (++test.warpIndex < test.warpIcons.length) {
+        status.setText("Active\n".repeat(8) + "Active " + test.warpIcons[test.warpIndex] + ".png\n")
+        test.stage = 68
+      } else {
+        test.configure("right", true, false)
+        test.stage = 100
+      }
       break
     case 100:
       if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "tray-icons/disconnected.png")
-      }, function () {
-        return "a regular PNG in a folder the user owns stays empty: " + test.fileIconState(t, "foamy-file-icon", "tray-icons/disconnected.png")
-      }))
-        break
-      test.check(test.eventLog().indexOf("stat ran disconnected.png") !== -1, "the stand-in for stat checked the user-owned PNG")
-      // The app names a PNG that only root can change, as WARP's are.
-      status.setText(test.activeApps(7, "root-icons/disconnected.png"))
-      break
-    case 101:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, "foamy-file-icon", "root-icons/disconnected.png")
-      }, function () {
-        return "the icon follows the app to a regular PNG that only root can change, and draws it: " + test.fileIconState(t, "foamy-file-icon", "root-icons/disconnected.png")
-      }))
-        break
-      status.setText(test.activeApps(7, "root-icons/foamy-symbolic"))
-      test.stage = 151
-      break
-    case 151:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, "foamy-file-icon", "root-icons/foamy-symbolic")
-      }, function () {
-        return "a -symbolic tray icon stays visible under the software renderer: " + test.fileIconState(t, "foamy-file-icon", "root-icons/foamy-symbolic")
-      }))
-        break
-      var symAnchor = t.trayAnchor(test.appIndex(t, "foamy-file-icon"))
-      test.check(TrayModel.iconIsSymbolic(symAnchor.connectionIcon) && symAnchor.GraphicsInfo.api === GraphicsInfo.Software, "the -symbolic tray icon runs under the software renderer")
-      symAnchor.grabToImage(function (image) {
-        test.symbolicGrabbed = image.saveToFile(Quickshell.env("FOAMY_OUT") + "/symbolic-icon.png")
-      })
-      break
-    case 152:
-      if (!test.settle(function () {
-        return test.symbolicGrabbed
-      }, "the -symbolic tray icon's pixels are grabbed"))
-        break
-      status.setText(test.activeApps(7, "root-icons/folder.png"))
-      test.stage = 102
-      break
-    case 102:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/folder.png")
-      }, function () {
-        return "a tray icon that names a folder stays empty: " + test.fileIconState(t, "foamy-file-icon", "root-icons/folder.png")
-      }))
-        break
-      status.setText(test.activeApps(7, "root-icons/large.png"))
-      break
-    case 103:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/large.png")
-      }, function () {
-        return "a tray icon file over " + TrayModel.ICON_FILE_BYTES + " bytes stays empty: " + test.fileIconState(t, "foamy-file-icon", "root-icons/large.png")
-      }))
-        break
-      status.setText(test.activeApps(7, "root-icons/scaled.png"))
-      break
-    case 104:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/scaled.png")
-      }, function () {
-        return "a PNG whose @2x name, which Qt opens on a scaled screen, is a FIFO stays empty: " + test.fileIconState(t, "foamy-file-icon", "root-icons/scaled.png")
-      }))
-        break
-      status.setText(test.activeApps(7, "root-icons/link.png"))
-      test.stage = 120
-      break
-    case 120:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/link.png")
-      }, function () {
-        return "a symlink to a PNG that only root can change stays empty: " + test.fileIconState(t, "foamy-file-icon", "root-icons/link.png")
-      }))
-        break
-      status.setText(test.activeApps(7, "root-icons/swap.png"))
-      test.stage = 105
-      break
-    case 105:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, "foamy-file-icon", "root-icons/swap.png")
-      }, function () {
-        return "the next PNG that only root can change is drawn: " + test.fileIconState(t, "foamy-file-icon", "root-icons/swap.png")
-      }))
-        break
-      // The app moves on, and the file it named becomes a FIFO.
-      status.setText(test.activeApps(7, "root-icons/disconnected.png swap"))
-      break
-    case 106:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, "foamy-file-icon", "root-icons/disconnected.png") && test.eventLog().indexOf("swapped swap.png") !== -1
-      }, function () {
-        return "the app moves on, and the file it named is swapped for a FIFO: " + test.fileIconState(t, "foamy-file-icon", "root-icons/disconnected.png")
-      }))
-        break
-      status.setText(test.activeApps(7, "root-icons/swap.png"))
-      break
-    case 107:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/swap.png")
-      }, function () {
-        return "a file an app names anew is checked anew: swapped for a FIFO, it stays empty: " + test.fileIconState(t, "foamy-file-icon", "root-icons/swap.png")
-      }))
-        break
-      test.check(test.eventLog().indexOf("/org/foamy/FileIcon/swap.png - icon opened") === -1, "and that FIFO is not opened")
-      // The stand-in for stat holds the check of the next file.
-      status.setText(test.activeApps(7, "root-icons/held-1.png"))
-      break
-    case 108:
-      if (!test.settle(function () {
-        return test.holds("held-1.png") === 1
-      }, "the stand-in for stat holds the check of a file"))
-        break
-      // While that check runs, the app moves on and a WARP app joins whose
-      // icon is its attention icon.
-      status.setText(test.activeApps(7, "root-icons/disconnected.png") + "Active\n")
-      break
-    case 109:
-      if (!test.settle(function () {
-        return !!t.trayAnchor(test.appIndex(t, "foamy-warp")) && t.iconFiles.indexOf(test.homeIcon("root-icons/held-1.png")) < 0
-      }, "a WARP app joins, and the file whose check is held leaves the tray"))
-        break
-      // The app names that file again before its check ends.
-      status.setText(test.activeApps(7, "root-icons/held-1.png") + "Active\n")
-      break
-    case 110:
-      if (!test.settle(function () {
-        return t.iconFiles.indexOf(test.homeIcon("root-icons/held-1.png")) >= 0
-      }, "the app names the file whose check is held again"))
-        break
-      statGate.setText("held-1.png\n")
-      break
-    case 111:
-      if (!test.settle(function () {
-        return test.holds("held-1.png") === 2 && test.fileIconShows(t, "foamy-file-icon", "root-icons/held-1.png")
-      }, function () {
-        return "a check whose file left the tray while it ran gives no answer: the file is checked again and drawn: " + test.holds("held-1.png") + " checks, " + test.fileIconState(t, "foamy-file-icon", "root-icons/held-1.png")
-      }))
-        break
-      if (!test.settle(function () {
-        return test.fileIconShows(t, "foamy-warp", "root-icons/connected.png")
-      }, function () {
-        return "a file that waited for the held check is checked after it: WARP's connection icon is drawn in place of its attention icon: " + test.fileIconState(t, "foamy-warp", "root-icons/connected.png")
-      }))
-        break
-      // The stand-in never lets the next check go, so it times out.
-      console.log("FOAMY EXPECT CHECK FAILURE held-forever.png (exit 124)")
-      status.setText(test.activeApps(7, "root-icons/held-forever.png") + "Active\n")
-      break
-    case 112:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/held-forever.png")
-      }, function () {
-        return "a check that times out refuses the file: " + test.fileIconState(t, "foamy-file-icon", "root-icons/held-forever.png")
-      }))
-        break
-      status.setText(test.activeApps(7, "root-icons/disconnected.png") + "Active\n")
-      break
-    case 113:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, "foamy-file-icon", "root-icons/disconnected.png")
-      }, function () {
-        return "after a check timed out, the next file is checked and drawn: " + test.fileIconState(t, "foamy-file-icon", "root-icons/disconnected.png")
-      }))
-        break
-      // A bar built while apps name their files, as for a monitor plugged in.
-      test.configure("right", true, false)
-      break
-    case 114:
-      if (!test.settle(function () {
         return !test.tray()
-      }, "the tray goes"))
+      }, "the bar releases its tray"))
         break
       test.configure("right", true)
       break
-    case 115:
+    case 101:
       if (!test.settle(function () {
-        var bar = test.tray()
-        return !!bar && test.fileIconShows(bar, "foamy-file-icon", "root-icons/disconnected.png") && test.fileIconShows(bar, "foamy-warp", "root-icons/connected.png")
-      }, function () {
-        var bar = test.tray()
-        return "a bar built while apps name icon files checks and draws them: " + (bar ? test.fileIconState(bar, "foamy-file-icon", "root-icons/disconnected.png") + "; WARP " + test.fileIconState(bar, "foamy-warp", "root-icons/connected.png") : "no tray")
-      }))
+        return test.warpMatches(test.tray(), "\u{f127}", true) && test.showsImage(test.tray(), "foamy-path-icon", "")
+      }, "a rebuilt tray restores WARP's state and rejects the client's path"))
         break
-      // Two apps take turns. The one that comes first in the tray keeps
-      // naming new files whose checks are held; the other one's file must
-      // not wait for all of them.
-      test.turnFirst = test.appIndex(test.tray(), "foamy-file-icon") < test.appIndex(test.tray(), "foamy-warp") ? "foamy-file-icon" : "foamy-warp"
-      status.setText(test.turnApps("root-icons/held-a1.png", test.turnFirst === "foamy-file-icon" ? "root-icons/attention.png" : "root-icons/disconnected.png"))
-      test.stage = 130
-      break
-    case 130:
-      if (!test.settle(function () {
-        return test.holds("held-a1.png") === 1
-      }, "the check of the first app's next file is held"))
-        break
-      status.setText(test.turnApps("root-icons/held-a1.png", "root-icons/turn-b.png"))
-      break
-    case 131:
-      if (!test.settle(function () {
-        return t.iconFiles.indexOf(test.homeIcon("root-icons/turn-b.png")) >= 0
-      }, "the second app names a file while that check is held"))
-        break
-      status.setText(test.turnApps("root-icons/held-a2.png", "root-icons/turn-b.png"))
-      break
-    case 132:
-      if (!test.settle(function () {
-        return t.iconFiles.indexOf(test.homeIcon("root-icons/held-a2.png")) >= 0 && t.iconFiles.indexOf(test.homeIcon("root-icons/held-a1.png")) < 0
-      }, "the first app names another file before its check ends"))
-        break
-      statGate.setText("held-1.png\nheld-a1.png\n")
-      break
-    case 133:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, test.turnSecond(), "root-icons/turn-b.png") && t.iconFileAnswers[test.homeIcon("root-icons/held-a2.png")] === undefined
-      }, function () {
-        return "while one app keeps naming new files whose checks are held, the other app's file gets its turn: " + test.fileIconState(t, test.turnSecond(), "root-icons/turn-b.png") + "; the first app's file has answer " + t.iconFileAnswers[test.homeIcon("root-icons/held-a2.png")]
-      }))
-        break
-      statGate.setText("held-1.png\nheld-a1.png\nheld-a2.png\n")
-      break
-    case 134:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, test.turnFirst, "root-icons/held-a2.png")
-      }, "the first app's file is checked after it"))
-        break
-      status.setText(test.bothApps("root-icons/disconnected.png", "root-icons/attention.png"))
-      break
-    case 135:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, "foamy-file-icon", "root-icons/disconnected.png") && test.fileIconShows(t, "foamy-warp", "root-icons/connected.png")
-      }, "both apps' usual files are drawn again"))
-        break
-      // The stand-in for stat kills the next check's timeout.
-      console.log("FOAMY EXPECT CHECK FAILURE kill-1.png (stopped by signal 9)")
-      status.setText(test.bothApps("root-icons/kill-1.png", "root-icons/attention.png"))
-      test.stage = 140
-      break
-    case 140:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/kill-1.png")
-      }, function () {
-        return "a check killed by a signal refuses the file: " + test.fileIconState(t, "foamy-file-icon", "root-icons/kill-1.png")
-      }))
-        break
-      // The next one prints more than any stat run does.
-      console.log("FOAMY EXPECT CHECK FAILURE flood-1.png (its output was cut)")
-      status.setText(test.bothApps("root-icons/flood-1.png", "root-icons/attention.png"))
-      break
-    case 141:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/flood-1.png")
-      }, function () {
-        return "a check that prints more than any stat run refuses the file: " + test.fileIconState(t, "foamy-file-icon", "root-icons/flood-1.png")
-      }))
-        break
-      // The next one cannot start: timeout's interpreter is missing.
-      console.log("FOAMY EXPECT CHECK FAILURE nostart-1.png (it did not start)")
-      status.setText(test.bothApps("root-icons/nostart-1.png no-timeout", "root-icons/attention.png"))
-      break
-    case 142:
-      if (!test.settle(function () {
-        return test.fileIconRefused(t, "foamy-file-icon", "root-icons/nostart-1.png")
-      }, function () {
-        return "a check that cannot start refuses the file: " + test.fileIconState(t, "foamy-file-icon", "root-icons/nostart-1.png")
-      }))
-        break
-      status.setText(test.bothApps("root-icons/next-1.png", "root-icons/attention.png"))
-      break
-    case 143:
-      if (!test.settle(function () {
-        return test.fileIconShows(t, "foamy-file-icon", "root-icons/next-1.png")
-      }, function () {
-        return "after a check that could not start, the next file is checked and drawn: " + test.fileIconState(t, "foamy-file-icon", "root-icons/next-1.png")
-      }))
-        break
-      test.check(test.eventLog().indexOf("stat ran glyph-icon.png") === -1, "an app drawn as a glyph gets no check of its icon file")
       test.finish()
       break
     }

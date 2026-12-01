@@ -275,7 +275,7 @@ PanelKeyCatcher {
           readonly property bool rowEnabled: modelData.enabled !== false
           readonly property int stop: menu.stopFor(index)
           readonly property string label: TrayModel.menuLabel(modelData.text)
-          readonly property string iconSource: TrayModel.menuIcon(modelData.icon, function (name) {
+          readonly property string iconSource: TrayModel.iconSource(modelData.icon, function (name) {
             return Quickshell.hasThemeIcon(name)
           })
           readonly property bool checkable: !separator && modelData.buttonType !== undefined && modelData.buttonType !== QsMenuButtonType.None

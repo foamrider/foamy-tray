@@ -2,7 +2,6 @@ import Quickshell
 import QtQuick
 import QtQuick.Effects
 import Quickshell.Hyprland
-import Quickshell.Io
 import Quickshell.Services.SystemTray
 import qs.Commons
 import qs.Commons as Commons
@@ -38,108 +37,6 @@ BarWidget {
     return item.status !== Status.Passive
   })
   readonly property int trayItemExtent: Style.bar.iconSlot
-
-  // The icon files the tray's apps name by an absolute path
-  // (TrayModel.iconFile), WARP's after its own mapping, as TrayItem names
-  // them. An app drawn as a glyph never loads its file, so it gets no check.
-  readonly property var iconFiles: {
-    var glyphs = root.setting("glyphs", null)
-    return trayItems.filter(function (item) {
-      return TrayModel.replacementGlyph(item, glyphs) === ""
-    }).map(function (item) {
-      return TrayModel.iconFile(TrayModel.warpConnectionIcon(item))
-    }).filter(function (file, index, files) {
-      return file !== "" && files.indexOf(file) === index
-    })
-  }
-  // The check's answer for each of them: true when the bar may open the
-  // file (trayIconSource). An answer lasts only while an app names its file,
-  // so icons the bar builds again don't wait, and a file an app names anew
-  // is always checked anew: no answer outlives a file that changed since.
-  property var iconFileAnswers: ({})
-  // Where the next check starts in iconFiles, so that every app gets its
-  // turn while another one keeps changing its icon.
-  property int iconFileTurn: 0
-  // Also runs as the bar is built (the binding's first value), so a bar
-  // made while apps name their files, for a monitor plugged in, checks them.
-  onIconFilesChanged: {
-    var answers = {}
-    iconFiles.forEach(function (file) {
-      if (iconFileAnswers[file] !== undefined)
-        answers[file] = iconFileAnswers[file]
-    })
-    if (Object.keys(answers).length !== Object.keys(iconFileAnswers).length)
-      iconFileAnswers = answers
-    // The running check's file has left the tray: its answer is stale.
-    if (iconFileCheck.file !== "" && iconFiles.indexOf(iconFileCheck.file) < 0)
-      iconFileCheck.stale = true
-    checkIconFiles()
-  }
-
-  // Starts the check of the next file without an answer, one at a time.
-  function checkIconFiles() {
-    if (iconFileCheck.file !== "" || iconFileCheck.running)
-      return
-    var start = iconFileTurn < iconFiles.length ? iconFileTurn : 0
-    var file = iconFiles.slice(start).concat(iconFiles.slice(0, start)).find(function (named) {
-      return iconFileAnswers[named] === undefined
-    })
-    if (file === undefined)
-      return
-    iconFileTurn = iconFiles.indexOf(file) + 1
-    iconFileCheck.file = file
-    iconFileCheck.stale = false
-    iconFileCheck.command = TrayModel.iconFileCommand(file)
-    iconFileCheck.running = true
-  }
-
-  // The one way a check ends: exited, or couldn't start (then Quickshell
-  // emits no exited(), only running -> false). stat exits 1 when a path is
-  // missing, as most @Nx names are. Any other end (a check that timed out,
-  // was stopped, couldn't start or printed more than any stat run prints)
-  // refuses the file and says so in the log. A check whose file left the
-  // tray while it ran gives no answer.
-  function iconFileChecked(code, status, output, cut) {
-    var file = iconFileCheck.file
-    if (file === "")
-      return
-    iconFileCheck.file = ""
-    var failure = code < 0 ? "it did not start" : status !== 0 ? "stopped by signal " + code : code !== 0 && code !== 1 ? "exit " + code : cut ? "its output was cut" : ""
-    if (failure !== "")
-      console.warn("foamy.tray: the check of icon file " + file + " failed (" + failure + "); its icon stays empty")
-    if (iconFileCheck.stale)
-      return
-    var answers = Object.assign({}, iconFileAnswers)
-    answers[file] = failure === "" && TrayModel.iconFileSafe(file, output)
-    iconFileAnswers = answers
-  }
-
-  // When a bar goes (its monitor unplugged) during a check, Quickshell 0.3.2
-  // sends TERM to timeout, which passes it on to stat: no check outlives
-  // its bar.
-  Process {
-    id: iconFileCheck
-    // The file this run checks; "" while no check runs.
-    property string file: ""
-    // Its file left the tray during the run.
-    property bool stale: false
-    // Bounded: a stat that prints more than TrayModel.ICON_FILE_OUTPUT_LIMIT
-    // is no stat the tray knows (`truncated` refuses the file).
-    stdout: FoamyBoundedCollector {
-      id: iconFileOutput
-      limit: TrayModel.ICON_FILE_OUTPUT_LIMIT
-    }
-    onStarted: iconFileOutput.clear()
-    onExited: function (code, status) {
-      root.iconFileChecked(code, status, iconFileOutput.text, iconFileOutput.truncated)
-    }
-    onRunningChanged: {
-      if (running)
-        return
-      root.iconFileChecked(-1, 0, "", false)
-      Qt.callLater(root.checkIconFiles)
-    }
-  }
 
   // The bar parents its tray-section widgets here. Keep them alongside the
   // app icons, with no drawer.
@@ -334,43 +231,6 @@ BarWidget {
     return true
   }
 
-  // An app's icon can name a file: an absolute IconName, or a name the icon
-  // theme lacks, which Quickshell then opens in the app's IconThemePath.
-  // Quickshell 0.3.2 opens that file on the UI thread as the icon loads, and
-  // a FIFO there blocks the whole shell. So the bar takes what the menu
-  // takes (TrayModel.menuIcon), in-memory images and names the icon theme
-  // has, and a file named by its absolute path only when root alone can
-  // change it and what Qt may open beside it. A check outside the shell
-  // (checkIconFiles, TrayModel.iconFileSafe) must find a regular file of at
-  // most TrayModel.ICON_FILE_BYTES, owned by root and writable by no one
-  // else, every folder above it up to "/" owned by root and writable by no
-  // one else, no symlink on the way, and the same for each @Nx name that Qt
-  // also opens on a scaled screen. The type of the file alone is not
-  // enough: Qt also opens what lies beside it or what it names
-  // (<path>.<format> after a failed open, an SVG's <image>), and an app can
-  // replace a file it owns after the check. When root alone can change the
-  // file and its folders, each of those needs root. Packaged icons such as
-  // WARP's under /usr/lib/warp pass; a file under $HOME or /tmp keeps the
-  // empty slot. Until the answer comes, and for a file that fails, the slot
-  // is empty and still takes clicks. A name only the app's icon directory
-  // has stays empty: for a name without a suffix, the usual kind there, Qt
-  // tries the name with each image format's suffix, so the file it opens
-  // can't be named beforehand. Not covered: a root-owned file that names a
-  // file elsewhere that a user can change (an SVG whose <image> points into
-  // /tmp), and the decoded size of a root-owned image; and for an app that
-  // sets an overlay icon, Quickshell hands over its in-memory URL but makes
-  // the image from IconName and OverlayIconName, which the tray cannot see.
-  // The check and the filter can go once Quickshell opens only regular
-  // files, without blocking.
-  function trayIconSource(icon) {
-    var file = TrayModel.iconFile(icon)
-    if (file !== "")
-      return iconFileAnswers[file] === true ? "image://icon/" + file : ""
-    return TrayModel.menuIcon(icon, function (name) {
-      return Quickshell.hasThemeIcon(name)
-    })
-  }
-
   // Hyprland's mapped windows, for apps that hide to the tray (TrayModel.appWindow).
   // The class comes from the live Wayland toplevel, as in the stock dock:
   // lastIpcObject is only filled by a full refresh, so a window mapped since
@@ -442,6 +302,8 @@ BarWidget {
       root.activeTrayAnchor = item
     }
     onItemRemoved: function (index, item) {
+      if (item === root.activeTrayAnchor)
+        root.activeTrayAnchor = null
       if (item === root.menuTooltipSuppressedAnchor)
         root.menuTooltipSuppressedAnchor = null
     }
@@ -539,9 +401,8 @@ BarWidget {
   // status-specific shapes while keeping them visible on either theme.
   component TrayIcon: Item {
     id: trayIconRoot
-    required property var icon
+    required property string icon
     property bool monochrome: false
-    property bool attention: false
     readonly property bool recolor: monochrome || TrayModel.iconIsSymbolic(icon)
     readonly property bool recolorWithEffect: recolor && GraphicsInfo.api !== GraphicsInfo.Software
 
@@ -553,7 +414,7 @@ BarWidget {
       // which leaves PNG icons upscaled and blurry on HiDPI displays.
       sourceSize.width: Math.round(Math.min(width, height) * Screen.devicePixelRatio)
       sourceSize.height: Math.round(Math.min(width, height) * Screen.devicePixelRatio)
-      source: root.trayIconSource(trayIconRoot.icon)
+      source: trayIconRoot.icon
       // Kept as a hidden layer only when MultiEffect can sample and draw it;
       // the software renderer draws nothing for MultiEffect.
       visible: !trayIconRoot.recolorWithEffect
@@ -567,16 +428,6 @@ BarWidget {
       colorization: 1.0
       colorizationColor: root.foreground
     }
-
-    Rectangle {
-      visible: trayIconRoot.attention
-      anchors.top: parent.top
-      anchors.right: parent.right
-      width: parent.width / 3
-      height: width
-      radius: width / 2
-      color: Commons.Color.urgent
-    }
   }
 
   component TrayItem: Item {
@@ -584,11 +435,21 @@ BarWidget {
 
     required property var modelData
     property bool menuOpen: false
-    readonly property string connectionIcon: TrayModel.warpConnectionIcon(modelData)
+    readonly property string warpState: TrayModel.warpState(modelData)
     // Special cases are matched by the item's id or title (TrayModel.js),
     // never by its tooltip.
     readonly property string replacementGlyph: TrayModel.replacementGlyph(modelData, root.setting("glyphs", null))
-    readonly property bool useReplacementGlyph: replacementGlyph !== ""
+    readonly property string iconSource: replacementGlyph || warpState ? "" : TrayModel.iconSource(modelData.icon, function (name) {
+      return Quickshell.hasThemeIcon(name)
+    }, modelData.id)
+    readonly property string displayGlyph: {
+      if (replacementGlyph)
+        return replacementGlyph
+      if (warpState)
+        return warpState === "connected" || warpState === "attention" ? "\u{f0c1}" : "\u{f127}"
+      // Keep an opaque pixmap-only item visible when its ID has no theme icon.
+      return !iconSource && String(modelData.icon || "").startsWith("image://qspixmap/") ? "\u{f2d0}" : ""
+    }
     readonly property bool primaryClickOpensMenu: TrayModel.primaryClickOpensMenu(modelData)
     // Apps that hide to the tray and ignore Activate (Spotify).
     readonly property var windowApp: TrayModel.windowApp(modelData)
@@ -617,27 +478,35 @@ BarWidget {
 
     TrayIcon {
       anchors.centerIn: parent
-      visible: !trayItemRoot.useReplacementGlyph
+      visible: trayItemRoot.displayGlyph === ""
       width: Style.space(12)
       height: Style.space(12)
-      // A hidden Image still loads its source, and opening a file the app
-      // names can stall the shell. An app drawn as a glyph never shows its
-      // icon, so it gets none.
-      icon: trayItemRoot.useReplacementGlyph ? "" : trayItemRoot.connectionIcon
-      attention: trayItemRoot.connectionIcon !== String(trayItemRoot.modelData.icon || "")
-      // WARP ships white PNGs without a symbolic icon name.
-      monochrome: TrayModel.monochrome(trayItemRoot.modelData)
+      monochrome: TrayModel.appKind(trayItemRoot.modelData) === "warp"
+      icon: trayItemRoot.iconSource
     }
 
     OpticalGlyph {
       anchors.centerIn: parent
-      visible: trayItemRoot.useReplacementGlyph
+      visible: trayItemRoot.displayGlyph !== ""
       width: Style.bar.iconCanvas
       height: Style.bar.iconCanvas
-      text: trayItemRoot.replacementGlyph
+      text: trayItemRoot.displayGlyph
       fontFamily: root.fontFamily
       fontSize: Style.font.body
       color: root.foreground
+    }
+
+    Rectangle {
+      objectName: "warpAttentionDot"
+      anchors.right: parent.horizontalCenter
+      anchors.rightMargin: -Style.space(6)
+      anchors.bottom: parent.verticalCenter
+      anchors.bottomMargin: Style.space(2)
+      width: Style.space(4)
+      height: width
+      radius: width / 2
+      color: Commons.Color.urgent
+      visible: !trayItemRoot.replacementGlyph && (trayItemRoot.warpState === "attention" || trayItemRoot.warpState === "attention_disconnected")
     }
 
     MouseArea {

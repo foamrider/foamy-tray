@@ -43,7 +43,6 @@ Tray.qml: unqualified: Unqualified access | root.close()
 Tray.qml: unqualified: Unqualified access | root.enterSubmenu(entry, title)
 Tray.qml: unqualified: Unqualified access | root.openTrayMenu(trayItemRoot.modelData, trayItemRoot)
 Tray.qml: unqualified: Unqualified access | root.switchTrayMenu(direction)
-Tray.qml: unqualified: Unqualified access | source: root.trayIconSource(trayIconRoot.icon)
 Tray.qml: unqualified: Unqualified access | title: root.currentTitle
 Tray.qml: unqualified: Unqualified access | x: root.vertical ? (root.barSize - width) / 2 : index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0)
 Tray.qml: unqualified: Unqualified access | x: root.vertical ? (root.barSize - width) / 2 : index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0)

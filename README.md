@@ -30,34 +30,16 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   left-click. Spotify ignores the default action, so left-click brings its
   window back instead: it focuses the window, or, when Spotify is hidden to
   the tray, uses its **Show Spotify** menu entry. These apps are recognised by their tray item id or title (never
-  by the tooltip, which apps change freely); every other app keeps its own
-  icon and click behaviour.
-- Symbolic icons and WARP's white icons follow the bar foreground in light
-  and dark themes. WARP keeps its connection-state shapes and shows its
-  notifications as a dot in the theme's urgent colour.
-- Tray icons are the app's in-memory images, icon names from your icon
-  themes, or files the app names by their full path, as WARP does. Opening
-  a FIFO or a device file that an app chose could stall the shell, so the
-  shell opens such a file only when the file, the folders above it and
-  what Qt might open beside it belong to root and only root may write
-  them. A check in a separate process, which does not open the file, must
-  find a regular file of at most 256 KiB that everyone may read, owned by
-  root and not writable by its group or others, every folder above it up
-  to `/` owned by root and not writable by its group or others, and no
-  symbolic link on the way; the same holds for the `@2x` … `@9x` names
-  that Qt also loads on a scaled screen, where they exist. Icons installed
-  by a package, such as WARP's under `/usr/lib/warp`, pass. A file under
-  your home or `/tmp` does not, nor does a path with a character other
-  than letters, digits and `. _ + @ -`, a `.` or `..` part, more than 24
-  parts or more than 1024 characters. Nothing under `/sys`, `/proc` or
-  `/dev` passes either: those files belong to root but are kernel
-  attributes and devices, and reading one can block or wake a device.
-  Until the check answers, and for a
-  file that fails it, the slot is empty but still takes clicks. So is the
-  slot of an app that names its icon only in its own icon directory, and
-  an app drawn as a glyph gets no check. Quickshell itself still opens
-  such files for an app that sets an overlay icon. The `glyphs` setting
-  can draw a glyph in any slot.
+  by the tooltip, which apps change freely); other apps keep their default click behaviour.
+- Symbolic icons follow the bar foreground. For Cloudflare WARP, the tray
+  reads the reported connection state from the icon name and draws a linked
+  or broken chain. An urgent-colour dot marks a notification.
+- The tray accepts installed theme names and Quickshell's in-memory image
+  data. Files named by an app and names found only in its own icon directory
+  leave an empty, clickable slot. Quickshell 0.3.2 also exposes deferred
+  pixmaps that can load client files while drawing. For these, the tray
+  uses an installed theme icon matching the item's ID, or a window glyph.
+  The `glyphs` setting lets you choose an app's glyph.
 
 ### Menus
 
@@ -122,32 +104,15 @@ offscreen, in temporary HOME and XDG directories, with the bar's window
 swapped for an offscreen one. Nine synthetic
 apps on the harness's private D-Bus session provide tray items and
 menus (five have none), so the desktop's own tray is never seen or touched, and no host script
-runs. A stand-in for `stat` shows one folder of the run as owned by root,
-as the test can't make files that root owns. It checks the 4.5 tray-section hooks in all four bar positions, the
-mouse buttons and hover on an icon, the `glyphs` setting, the menu's
-keyboard model, mouse clicks on its rows, a menu that stays open, with its
-card and the bar's mark on its icon, while other apps come and go and
-widgets beside or in the tray resize, a menu opened on another icon while
-the closed card still fades out,
-long menus that keep the cursor in view and reopen at the top, and app
-data the tray must bound: an oversized tooltip, a multi-line menu label,
-a label with markup, menu and tray icons that name FIFOs (by path and
-through the app's icon directory) while in-memory tray icons are still
-drawn, the icon file of an app drawn as a glyph (a FIFO, never opened
-or checked), a tray icon named by its path (a PNG in a folder you own
-stays empty; a PNG only root can change is drawn, with no load failure
-in the log; a symbolic link, a folder, a file over 256 KiB, a PNG with a
-FIFO at its `@2x` name and a file swapped for a FIFO after the app
-stopped naming it stay empty; a check held while its file leaves and
-comes back counts for nothing; one app that keeps naming new files does
-not keep another app waiting; a check that times out, is killed by a
-signal, prints too much or cannot start is logged and refused, and the
-next file is still checked), WARP's
-connection icon in place of its attention icon, a bar built while apps
-name icon files, an app whose icon goes away while its menu is
-open, and right-click on an app without a menu. `--shots DIR` saves screenshots.
+runs. The test exercises all four bar positions, tray-section layout and
+dragging, mouse actions, tooltips, glyph settings, keyboard navigation,
+scrolling, and popup anchoring as apps and neighbouring widgets change.
+It checks long and multiline text, trusted menu image data, theme icons,
+WARP's four states, and a clickable fallback for ambiguous pixmaps.
+An inotify watch detects opens of ordinary client PNGs by path or through
+the client's icon directory. `--shots DIR` saves screenshots.
 
-Test dependencies: `node`, `python`, `python-dbus`, `python-gobject`,
+Test dependencies: Noto Sans (the offscreen Qt icon theme), `node`, `python`, `python-dbus`, `python-gobject`,
 `python-pillow` (screenshots only), `dbus` (`dbus-daemon`), `quickshell`,
 and a [foamy-kit](https://github.com/foamrider/foamy-kit) checkout at
 `~/GitHub/Personal/foamy-kit` (or `FOAMY_KIT`, 0.2.0 or later) for the offscreen harness. Its
