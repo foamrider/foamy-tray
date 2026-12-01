@@ -175,6 +175,8 @@ test("finds the menu entry that shows the window", () => {
     { text: "Exit" }
   ]
   assert.equal(Model.showWindowEntry(app, entries), 1)
+  const padded = "Show Spotify".padEnd(8193)
+  assert.equal(Model.showWindowEntry(app, [{ text: padded }, { text: " SHOW SPOTIFY " }]), 1)
   assert.equal(Model.showWindowEntry(app, [{ text: "Show Spotify", enabled: false }]), -1)
   assert.equal(Model.showWindowEntry(app, [{ text: "Exit" }]), -1)
   assert.equal(Model.showWindowEntry(null, entries), -1)

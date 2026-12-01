@@ -20,8 +20,12 @@ function text(value) {
   return String(value === undefined || value === null ? "" : value).trim().toLowerCase()
 }
 
+function canScanLabel(value) {
+  return typeof value === "string" && value.length <= MENU_LABEL_SCAN_MAX
+}
+
 function nameMatches(value, name) {
-  if (typeof value !== "string" || value.length > MENU_LABEL_SCAN_MAX) return false
+  if (!canScanLabel(value)) return false
   var subject = text(value)
   if (subject === "" || subject.indexOf(name) !== 0) return false
   if (subject.length === name.length) return true
@@ -86,7 +90,7 @@ function showWindowEntry(app, entries) {
   if (!app) return -1
   for (var i = 0; i < (entries || []).length; i++) {
     var entry = entries[i] || {}
-    if (!entry.isSeparator && entry.enabled !== false && text(entry.text) === app.showEntry) return i
+    if (!entry.isSeparator && entry.enabled !== false && canScanLabel(entry.text) && text(entry.text) === app.showEntry) return i
   }
   return -1
 }
@@ -277,8 +281,7 @@ function hiddenRows(entries, atRoot, appTitle) {
   for (var i = 0; i < entries.length; i++) {
     var entry = entries[i] || {}
     if (atRoot && i === 0 && entry.hasChildren
-      && typeof appTitle === "string" && appTitle.length <= MENU_LABEL_SCAN_MAX
-      && typeof entry.text === "string" && entry.text.length <= MENU_LABEL_SCAN_MAX
+      && canScanLabel(appTitle) && canScanLabel(entry.text)
       && text(entry.text) === text(appTitle)) {
       hidden.push(true)
     } else if (entry.isSeparator) {
