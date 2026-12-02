@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import Quickshell
@@ -30,6 +32,7 @@ PanelKeyCatcher {
   property bool pointerSettling: false
 
   readonly property bool atRoot: depth === 0
+  readonly property string headerTitle: TrayModel.menuLabel(title)
   readonly property var hidden: TrayModel.hiddenRows(entries, atRoot, appTitle)
   readonly property var stops: TrayModel.cursorStops(entries, hidden)
   // Inside a submenu, cursor stop 0 is the pinned back row.
@@ -63,20 +66,23 @@ PanelKeyCatcher {
     return entries[stops[stop - backStops]] || null
   }
 
+  // Whether it changed the level (a submenu or the way back).
   function activate(stop) {
     if (stop < 0)
-      return
+      return false
     if (stop < backStops) {
       goBack()
-      return
+      return true
     }
     var entry = entryAt(stop)
     if (!entry)
-      return
-    if (entry.hasChildren)
+      return false
+    if (entry.hasChildren) {
       goInto(entry)
-    else
-      trigger(entry)
+      return true
+    }
+    trigger(entry)
+    return false
   }
 
   // Reset the scroll before the model swap: the swap destroys the row
@@ -132,9 +138,12 @@ PanelKeyCatcher {
       keyboardLevelChange = false
     }
   }
+  // Only a level change Enter made is the keys': with no lit row, the
+  // flag would light the next level the pointer opens.
   onActivateRequested: {
     keyboardLevelChange = true
-    activate(cursor.index)
+    if (!activate(cursor.index))
+      keyboardLevelChange = false
   }
   onCloseRequested: {
     if (atRoot) {
@@ -151,9 +160,10 @@ PanelKeyCatcher {
   // A level reached from the keyboard starts with its first entry lit; one
   // reached by pointer waits for the pointer, as on open.
   onDepthChanged: Qt.callLater(function () {
-    if (menu.keyboardLevelChange && cursor.count > menu.backStops)
+    if (menu.keyboardLevelChange && cursor.count > menu.backStops) {
       cursor.index = menu.backStops
-    else
+      cursor.byKeys = true
+    } else
       cursor.reset()
     menu.keyboardLevelChange = false
   })
@@ -173,12 +183,13 @@ PanelKeyCatcher {
       height: FoamyStyle.controlHeight
       foreground: FoamyPalette.text
       hasCursor: cursor.at(0) && !menu.atRoot
+      byKeys: menu.cursor.byKeys
       onHovered: cursor.hover(0)
       onClicked: if (!menu.pointerSettling)
         menu.goBack()
       Accessible.role: Accessible.Button
       Accessible.name: FoamyI18n.t("Back")
-      Accessible.description: menu.title
+      Accessible.description: menu.headerTitle
 
       FoamyIcon {
         anchors.verticalCenter: parent.verticalCenter
@@ -199,7 +210,7 @@ PanelKeyCatcher {
         textFormat: Text.PlainText
         // Explicit, so a mirrored (RTL) card right-aligns it.
         horizontalAlignment: Text.AlignLeft
-        text: menu.title
+        text: menu.headerTitle
         color: FoamyPalette.text
         font.family: FoamyStyle.fontFamily
         font.pixelSize: FoamyStyle.font.body
@@ -264,7 +275,7 @@ PanelKeyCatcher {
           readonly property bool rowEnabled: modelData.enabled !== false
           readonly property int stop: menu.stopFor(index)
           readonly property string label: TrayModel.menuLabel(modelData.text)
-          readonly property string iconSource: TrayModel.menuIcon(modelData.icon, function (name) {
+          readonly property string iconSource: TrayModel.iconSource(modelData.icon, function (name) {
             return Quickshell.hasThemeIcon(name)
           })
           readonly property bool checkable: !separator && modelData.buttonType !== undefined && modelData.buttonType !== QsMenuButtonType.None
@@ -296,6 +307,7 @@ PanelKeyCatcher {
             anchors.fill: parent
             foreground: FoamyPalette.text
             hasCursor: row.stop >= 0 && cursor.at(row.stop)
+            byKeys: menu.cursor.byKeys
             // Separators and disabled entries don't react to the pointer.
             cursorShape: row.stop >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
             onHovered: if (row.stop >= 0)

@@ -30,11 +30,22 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   left-click. Spotify ignores the default action, so left-click brings its
   window back instead: it focuses the window, or, when Spotify is hidden to
   the tray, uses its **Show Spotify** menu entry. These apps are recognised by their tray item id or title (never
-  by the tooltip, which apps change freely); every other app keeps its own
-  icon and click behaviour.
-- Symbolic icons and WARP's monochrome icons follow the bar foreground in
-  light and dark themes. WARP keeps its connection-state shapes and shows a
-  separate notification dot in the theme's urgent colour.
+  by the tooltip, which apps change freely); other apps keep their default click behaviour.
+- Symbolic icons follow the bar foreground. For Cloudflare WARP, the tray
+  draws the connected or disconnected tray image from the installed WARP
+  package. With software rendering, a small dark surface keeps the original
+  white cloud and gray disconnected artwork readable on light bars. An
+  urgent-colour dot marks a notification. If its packaged artwork
+  is unavailable, the Cloudflare glyph shows a minus when disconnected.
+- The tray accepts installed theme names and Quickshell's in-memory image
+  data. Files named by an app and names found only in its own icon directory
+  leave an empty, clickable slot. Quickshell 0.3.2 also exposes deferred
+  pixmaps that can load client files while drawing. For these, the tray
+  reads 1Password’s native tray pixmap bytes on each icon change with
+  Omarchy’s existing `python-dbus` package. Its colours
+  and transparency come from the app. Other deferred pixmaps and unavailable
+  1Password frames use an installed theme icon matching the item’s ID, or a window glyph.
+  The `glyphs` setting lets you choose an app's glyph.
 
 ### Menus
 
@@ -53,6 +64,8 @@ pinned back row.
 | Tab / Shift-Tab | Open the next / previous app's menu |
 
 Hovering with the pointer moves the same cursor, so one row is lit at a time.
+A row the keys moved the cursor to has a thin accent border; moving the
+pointer takes the cursor back without it.
 Menu entry icons are the app's in-memory images or icon names from your icon
 themes. An entry that names its icon by a file path, or only in the app's own
 icon directory, shows no icon: opening a file the app chose could stall the
@@ -84,7 +97,6 @@ mise install              # the pinned linters and formatters (once)
 tests/validate.sh         # linters, formatters, kit checks, then tests/suite.sh
 tests/validate.sh --ci    # what CI runs: no Quickshell, no Omarchy host
 tests/suite.sh [--fast]   # the tests alone; --fast skips the runtime test
-./test.sh                 # node, kit-check and runtime tests
 node tests/tray-model.test.js
 node tests/i18n.test.js
 bash tests/kit-check.sh
@@ -95,16 +107,18 @@ omarchy plugin validate .
 `tests/runtime.py` loads the host's real bar from the installed Omarchy 4.5
 shell (`/usr/share/omarchy/shell`; set `FOAMY_HOST_45` to use another tree)
 offscreen, in temporary HOME and XDG directories, with the bar's window
-swapped for an offscreen one. Four synthetic
+swapped for an offscreen one. Ten synthetic
 apps on the harness's private D-Bus session provide tray items and
-menus (one has none), so the desktop's own tray is never seen or touched, and no host script
-runs. It checks the 4.5 tray-section hooks in all four bar positions, the
-menu's keyboard model, and app data the tray must bound: an oversized
-tooltip, a multi-line menu label, menu icons that name FIFOs (by path
-and through the app's icon directory), an app whose icon goes away while
-its menu is open, and right-click on an app without a menu. `--shots DIR` saves screenshots.
+menus (six have none), so the desktop's own tray is never seen or touched, and no host script
+runs. The test exercises all four bar positions, tray-section layout and
+dragging, mouse actions, tooltips, glyph settings, keyboard navigation,
+scrolling, and popup anchoring as apps and neighbouring widgets change.
+It checks long and multiline text, trusted menu image data, theme icons,
+WARP's four states, and a clickable fallback for ambiguous pixmaps.
+An inotify watch detects opens of ordinary client PNGs by path or through
+the client's icon directory. `--shots DIR` saves screenshots.
 
-Test dependencies: `node`, `python`, `python-dbus`, `python-gobject`,
+Test dependencies: Noto Sans (the offscreen Qt icon theme), `node`, `python`, `python-dbus`, `python-gobject`,
 `python-pillow` (screenshots only), `dbus` (`dbus-daemon`), `quickshell`,
 and a [foamy-kit](https://github.com/foamrider/foamy-kit) checkout at
 `~/GitHub/Personal/foamy-kit` (or `FOAMY_KIT`, 0.2.0 or later) for the offscreen harness. Its

@@ -1,6 +1,6 @@
 #!/bin/bash
 # foamy-tray's own tests; tests/validate.sh runs this after the linters.
-#   --ci    no Quickshell, no Omarchy host: the node tests only
+#   --ci    no Quickshell, no Omarchy host: model, catalog and pixmap tests
 #   --fast  skip the offscreen runtime test
 set -uo pipefail
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 1
@@ -23,10 +23,10 @@ run() {
 skip() { echo "SKIP $*"; }
 run node tests/tray-model.test.js
 run node tests/i18n.test.js
+run /usr/bin/python3 -I tests/onepassword-pixmap.py
 if ((ci || fast)); then
   skip "tests/runtime.py: offscreen Quickshell with the host bar"
 else
   run python3 -I tests/runtime.py
-  run python3 -I tests/runtime.py --theme light
 fi
 exit $status

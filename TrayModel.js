@@ -10,6 +10,8 @@
 // tray_manager) registers a random Id with the Title "warp-taskbar", and
 // Chromium apps use "chrome_status_icon_1" with the app name as Title.
 var APPS = {
+  onepassword: ["1password"],
+  spotify: ["spotify"],
   steam: ["steam"],
   remmina: ["remmina", "org.remmina.remmina"],
   chatgpt: ["chatgpt", "openai"],
@@ -20,7 +22,12 @@ function text(value) {
   return String(value === undefined || value === null ? "" : value).trim().toLowerCase()
 }
 
+function canScanLabel(value) {
+  return typeof value === "string" && value.length <= MENU_LABEL_SCAN_MAX
+}
+
 function nameMatches(value, name) {
+  if (!canScanLabel(value)) return false
   var subject = text(value)
   if (subject === "" || subject.indexOf(name) !== 0) return false
   if (subject.length === name.length) return true
@@ -45,22 +52,10 @@ function appKind(item) {
 // (libayatana-appindicator items such as Spotify). Left-click brings the
 // window back: focus it when it is mapped, otherwise trigger the app's own
 // menu entry that shows it. Matched like APPS, by Id then Title.
-var WINDOW_APPS = {
-  spotify: { names: ["spotify"], windowClass: "spotify", showEntry: "show spotify" }
-}
+var SPOTIFY_WINDOW = { windowClass: "spotify", showEntry: "show spotify" }
 
 function windowApp(item) {
-  if (!item) return null
-  var fields = [item.id, item.title]
-  for (var f = 0; f < fields.length; f++) {
-    for (var kind in WINDOW_APPS) {
-      var app = WINDOW_APPS[kind]
-      for (var n = 0; n < app.names.length; n++) {
-        if (nameMatches(fields[f], app.names[n])) return app
-      }
-    }
-  }
-  return null
+  return appKind(item) === "spotify" ? SPOTIFY_WINDOW : null
 }
 
 // The app's window among `windows` ({ wmClass, address, focusOrder }): the
@@ -85,7 +80,7 @@ function showWindowEntry(app, entries) {
   if (!app) return -1
   for (var i = 0; i < (entries || []).length; i++) {
     var entry = entries[i] || {}
-    if (!entry.isSeparator && entry.enabled !== false && text(entry.text) === app.showEntry) return i
+    if (!entry.isSeparator && entry.enabled !== false && canScanLabel(entry.text) && text(entry.text) === app.showEntry) return i
   }
   return -1
 }
@@ -118,25 +113,44 @@ function replacementGlyph(item, glyphs) {
   return ""
 }
 
+// Choose a mark only when the tray has no safe image to draw.
+function fallbackGlyph(item) {
+  var kind = appKind(item)
+  if (kind === "warp") return "\u{e792}"
+  return String(item && item.icon || "").startsWith("image://qspixmap/") ? "\u{f2d0}" : ""
+}
+
 // WARP advertises Activate, but its useful tray surface is the menu. Apps
-// drawn with a glyph and menu-only items open their menu on left-click too.
+// with menu shortcuts open their menu too. 1Password keeps normal activation.
 function primaryClickOpensMenu(item) {
-  return !!item && (appKind(item) !== "" || item.onlyMenu === true)
+  var kind = appKind(item)
+  return !!item && (item.onlyMenu === true || (kind !== "" && kind !== "onepassword" && kind !== "spotify"))
 }
 
-// WARP ships white PNGs without a symbolic icon name.
-function monochrome(item) {
-  return appKind(item) === "warp"
+// The WARP client reports its state as an absolute PNG name. Treat only
+// the basename as a state token; the file never becomes an image source.
+function warpState(item) {
+  var url = String(item && item.icon || "")
+  if (url.length > ICON_URL_MAX || url.indexOf("image://icon//") !== 0 || appKind(item) !== "warp")
+    return ""
+  var path = url.split("?")[0]
+  var name = path.slice(path.lastIndexOf("/") + 1)
+  switch (name) {
+  case "connected.png": return "connected"
+  case "disconnected.png": return "disconnected"
+  case "attention.png": return "attention"
+  case "attention_disconnected.png": return "attention_disconnected"
+  default: return ""
+  }
 }
 
-function warpConnectionIcon(item) {
-  var icon = String(item && item.icon || "")
-  if (appKind(item) !== "warp") return icon
-  // WARP bakes a red badge into its attention PNGs. Render that badge separately
-  // so tinting the white connection shape cannot erase the notification color.
-  return icon.replace(/\/attention(_disconnected)?\.png(?=\?|$)/, function(match, disconnected) {
-    return disconnected ? "/disconnected.png" : "/connected.png"
-  })
+// WARP's package owns these two PNGs. The tray item selects a state, never a
+// filename. Attention uses the same connection artwork with a separate dot.
+function warpArtwork(state) {
+  var dir = "file:///usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/"
+  if (state === "connected" || state === "attention") return dir + "connected.png"
+  if (state === "disconnected" || state === "attention_disconnected") return dir + "disconnected.png"
+  return ""
 }
 
 // The bar tooltip text for a tray item: its tooltip title, else its Title
@@ -147,76 +161,148 @@ function tooltipText(item) {
   return String(item.tooltipTitle || item.title || item.id || "")
 }
 
-// A menu entry's icon as an Image source, or "" for no icon. The entry's
-// icon comes from the app (DBusMenu icon-name, icon-data) and the menu
-// loads it on the shell's UI thread as the menu opens. Quickshell hands it
-// over as "image://icon/<name>[?path=<dirs>]" or an in-memory
-// "image://qsimage/…" (icon-data). For a name, its icon provider opens an
-// absolute path as a file, and when the theme has no such icon it opens
-// <dir>/<name> from the app's IconThemePath. A FIFO there with no writer
-// blocks that open and so the whole shell. Keep in-memory images and plain
-// names that `hasThemeIcon(name)` finds in the icon theme (Quickshell's,
-// which only looks in the theme directories, the user's and the system's).
-// The app's ?path= fallback goes; a name the theme lacks would draw the
-// provider's "missing" tile, so it gets no icon either.
+// qsimage holds DBusMenu icon-data in memory. Tray qspixmap is a deferred
+// compositor in Quickshell 0.3.2 and may resolve client-supplied filenames.
+// Only pass image handles of the expected shape and installed theme names.
 var THEME_ICON_NAME = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,254}$/
+var MEMORY_IMAGE = /^image:\/\/qsimage\/[0-9]+\/[0-9]+$/
+var ICON_URL_MAX = 8192
 
-function menuIcon(source, hasThemeIcon) {
+function themedIcon(name, hasThemeIcon) {
+  return typeof name === "string" && name.length <= 255 && THEME_ICON_NAME.test(name) && hasThemeIcon(name)
+    ? "image://icon/" + name : ""
+}
+
+function iconSource(source, hasThemeIcon, appId) {
   var url = String(source === undefined || source === null ? "" : source)
-  if (url.indexOf("image://qsimage/") === 0 || url.indexOf("image://qspixmap/") === 0)
+  if (url.length > ICON_URL_MAX)
+    return ""
+  if (MEMORY_IMAGE.test(url))
     return url
+  if (url.indexOf("image://qspixmap/") === 0)
+    return themedIcon(appId, hasThemeIcon)
   if (url.indexOf("image://icon/") !== 0)
     return ""
-  var name = url.slice("image://icon/".length).split("?")[0]
-  return THEME_ICON_NAME.test(name) && hasThemeIcon(name) ? "image://icon/" + name : ""
+  return themedIcon(url.slice("image://icon/".length).split("?")[0], hasThemeIcon)
 }
 
-// A menu entry's label on one line. Labels come from the app and may hold
-// line breaks; a row draws one line of text, so a break would spill the
-// rest over the neighbouring rows. Breaks become spaces and the row elides
-// whatever does not fit. Each break run and the whitespace around it become
-// one space. Split and trim, not one /\s*…\s*/ regex: that backtracks over a
-// long run of spaces with no break after it (quadratic), and the label is
-// app-supplied and normalized while the menu opens.
+// Symbolic icons ship a fixed fill (often near-white) that the host is meant
+// to recolor to its foreground; detect them by the freedesktop "-symbolic"
+// name suffix so they can be tinted instead of rendered as-is.
+function iconIsSymbolic(icon) {
+  var url = String(icon === undefined || icon === null ? "" : icon)
+  if (url.length > ICON_URL_MAX)
+    return false
+  return url.split("?")[0].slice(-9) === "-symbolic"
+}
+
+// A menu entry's label on one line, stripped of C0/C1 control characters and
+// capped at MENU_LABEL_MAX code points (ending in "…" when cut) before
+// QQuickText shapes it. Line breaks and the whitespace around them fold into
+// one space; tabs and form feeds become spaces. Scanning stops at
+// MENU_LABEL_SCAN_MAX code units so a megabyte label cannot stall the UI thread.
+var MENU_LABEL_MAX = 200
+var MENU_LABEL_SCAN_MAX = 8192
+
+function isMenuBreak(code) {
+  return code === 10 || code === 13 || code === 0x2028 || code === 0x2029
+}
+
+function isMenuControl(code) {
+  return (code <= 0x1f && code !== 9 && code !== 10 && code !== 11 && code !== 12 && code !== 13)
+    || (code >= 0x7f && code <= 0x9f)
+}
+
+function isMenuContinuation(token) {
+  var code = token.charCodeAt(0)
+  return token.length === 1 && ((code >= 0x0300 && code <= 0x036f) || code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f))
+}
+
+function cutMenuChars(chars) {
+  var cut = MENU_LABEL_MAX - 1
+  while (cut > 0 && isMenuContinuation(chars[cut]))
+    cut--
+  return chars.slice(0, cut).join("") + "\u2026"
+}
+
 function menuLabel(value) {
-  var parts = String(value === undefined || value === null ? "" : value).split(/[\r\n\u2028\u2029]+/)
-  if (parts.length === 1)
-    return parts[0]
-  var out = trimSide(parts[0], false, true)
-  for (var i = 1; i < parts.length; i++) {
-    var part = trimSide(parts[i], true, i < parts.length - 1)
-    // A whitespace-only line between two breaks folds into the one space.
-    if (part !== "" || i === parts.length - 1)
-      out += " " + part
+  var source = value === undefined || value === null ? "" : String(value)
+  var chars = []
+  var ws = []
+  var hadBreak = false
+  var limit = Math.min(source.length, MENU_LABEL_SCAN_MAX)
+  var i = 0
+  while (i < limit) {
+    var code = source.charCodeAt(i)
+    if (isMenuControl(code)) {
+      i++
+      continue
+    }
+    if (isMenuBreak(code)) {
+      hadBreak = true
+      if (chars.length >= MENU_LABEL_MAX)
+        return cutMenuChars(chars)
+      i++
+      continue
+    }
+    if (code === 32 || code === 9 || code === 11 || code === 12 || (code >= 0xa0 && /\s/.test(source.charAt(i)))) {
+      if (!hadBreak && chars.length + ws.length <= MENU_LABEL_MAX)
+        ws.push(code <= 32 ? " " : source.charAt(i))
+      i++
+      continue
+    }
+    var flush = hadBreak ? [" "] : ws
+    ws = []
+    hadBreak = false
+    for (var w = 0; w < flush.length; w++) {
+      if (chars.length === MENU_LABEL_MAX)
+        return cutMenuChars(chars)
+      chars.push(flush[w])
+    }
+    var width = code >= 0xd800 && code <= 0xdbff && i + 1 < source.length
+      && source.charCodeAt(i + 1) >= 0xdc00 && source.charCodeAt(i + 1) <= 0xdfff ? 2 : 1
+    if (chars.length === MENU_LABEL_MAX)
+      return cutMenuChars(chars)
+    chars.push(source.slice(i, i + width))
+    i += width
   }
-  return out
-}
-
-// `text` without leading (`start`) and/or trailing (`end`) whitespace, one
-// character test at a time: linear, and Quickshell's JS has no
-// trimStart/trimEnd (a /\s+$/ regex would backtrack like the one above).
-function trimSide(text, start, end) {
-  var from = 0
-  var to = text.length
-  while (start && from < to && /\s/.test(text.charAt(from)))
-    from++
-  while (end && to > from && /\s/.test(text.charAt(to - 1)))
-    to--
-  return text.substring(from, to)
+  var tail = hadBreak ? [" "] : ws
+  for (var t = 0; t < tail.length; t++) {
+    if (chars.length === MENU_LABEL_MAX)
+      return cutMenuChars(chars)
+    chars.push(tail[t])
+  }
+  if (i < source.length)
+    return chars.length >= MENU_LABEL_MAX ? cutMenuChars(chars) : chars.join("") + "\u2026"
+  return chars.join("")
 }
 
 // Menu rows the tray hides: the root entry that only repeats the app's name,
-// separators leading the root menu, and the second of adjacent separators.
+// separators before the first visible entry, duplicate consecutive separators,
+// and trailing separators after the last visible entry.
 // `entries` is an array of { text, isSeparator, hasChildren }.
 function hiddenRows(entries, atRoot, appTitle) {
   var hidden = []
-  var title = text(appTitle)
+  var seenItem = false
+  var pendingSeparator = -1
   for (var i = 0; i < entries.length; i++) {
     var entry = entries[i] || {}
-    var titleEntry = atRoot && i === 0 && !!entry.hasChildren && text(entry.text) === title
-    var leadingSeparator = atRoot && !!entry.isSeparator && i <= 1
-    var duplicateSeparator = !!entry.isSeparator && i > 0 && !!(entries[i - 1] && entries[i - 1].isSeparator)
-    hidden.push(titleEntry || leadingSeparator || duplicateSeparator)
+    if (atRoot && i === 0 && entry.hasChildren
+      && canScanLabel(appTitle) && canScanLabel(entry.text)
+      && text(entry.text) === text(appTitle)) {
+      hidden.push(true)
+    } else if (entry.isSeparator) {
+      hidden.push(true)
+      if (seenItem && pendingSeparator < 0)
+        pendingSeparator = i
+    } else {
+      if (pendingSeparator >= 0) {
+        hidden[pendingSeparator] = false
+        pendingSeparator = -1
+      }
+      seenItem = true
+      hidden.push(false)
+    }
   }
   return hidden
 }
@@ -254,11 +340,15 @@ if (typeof module !== "undefined") {
     showWindowEntry: showWindowEntry,
     customGlyph: customGlyph,
     replacementGlyph: replacementGlyph,
+    fallbackGlyph: fallbackGlyph,
     primaryClickOpensMenu: primaryClickOpensMenu,
-    monochrome: monochrome,
-    warpConnectionIcon: warpConnectionIcon,
+    warpState: warpState,
+    warpArtwork: warpArtwork,
     tooltipText: tooltipText,
-    menuIcon: menuIcon,
+    iconSource: iconSource,
+    iconIsSymbolic: iconIsSymbolic,
+    ICON_URL_MAX: ICON_URL_MAX,
+    MENU_LABEL_MAX: MENU_LABEL_MAX,
     menuLabel: menuLabel,
     hiddenRows: hiddenRows,
     cursorStops: cursorStops,

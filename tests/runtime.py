@@ -13,7 +13,7 @@ host's plugins/bar/Bar.qml is loaded with its PanelWindow swapped for
 tests/qml/FakeBarWindow.qml; everything else is the host's code. Bar helper
 commands (omarchy-bar …) resolve to no-op stubs, no host script or binary is
 run. Each run gets the harness's private D-Bus session (foamy-kit 0.2.0):
-four synthetic apps (tests/status_notifier.py, one without a menu) provide tray items and
+ten synthetic apps (tests/status_notifier.py) provide tray items and
 DBusMenus there, and the desktop's tray is never seen or touched.
 
 FOAMY_TRAY_KEEP=1 keeps the run directory (log, events) after a pass.
@@ -22,6 +22,7 @@ where the card's anchor puts it) and tight menu cards for the PR.
 """
 
 import argparse
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -41,8 +42,10 @@ os.environ.setdefault("FOAMY_HOST_45", "/usr/share/omarchy/shell")
 # isolated PATH. Any other host command fails the run (Run.host_commands()).
 STUBS = ("omarchy-bar", "omarchy-bar-text-color", "omarchy-shell", "omarchy", "hyprctl")
 # Quickshell errors that mean the tray called something it must not, on top
-# of the harness's markers: display() on an item without a DBusMenu.
-TRAY_ERRORS = ("No menu present",)
+# of the harness's markers: display() on an item without a DBusMenu, and an
+# icon its provider could not load (it draws its "missing" tile instead, so
+# an icon only counts as drawn without this warning).
+TRAY_ERRORS = ("No menu present", "Could not load icon", 'Binding loop detected for property "window"')
 
 
 def transform_bar(text):
@@ -87,18 +90,6 @@ def png(rgba, size=16):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
-def install_theme_icon(data_home):
-    """foamy-theme-icon in the run's own hicolor theme, before qs starts (Qt
-    reads the theme's directories once). The fixture's menus name it, and
-    send the same PNG as in-memory icon-data."""
-    theme = data_home / "icons/hicolor"
-    (theme / "16x16/apps").mkdir(parents=True)
-    (theme / "index.theme").write_text(
-        "[Icon Theme]\nName=Hicolor\nDirectories=16x16/apps\n\n[16x16/apps]\nSize=16\nContext=Applications\nType=Fixed\n"
-    )
-    (theme / "16x16/apps/foamy-theme-icon.png").write_bytes(png((90, 160, 255, 255)))
-
-
 def build_hostbar(host, dest):
     dest.mkdir()
     source = host / "plugins/bar"
@@ -135,6 +126,139 @@ def compose(shots, line, theme):
     return name
 
 
+def _unfilter_png_byte(filt, raw_byte, left, up, up_left):
+    if filt == 1:
+        return (raw_byte + left) & 0xFF
+    if filt == 2:
+        return (raw_byte + up) & 0xFF
+    if filt == 3:
+        return (raw_byte + ((left + up) >> 1)) & 0xFF
+    if filt == 4:
+        pred = left + up - up_left
+        pa, pb, pc = abs(pred - left), abs(pred - up), abs(pred - up_left)
+        base = left if pa <= pb and pa <= pc else (up if pb <= pc else up_left)
+        return (raw_byte + base) & 0xFF
+    return raw_byte
+
+
+def icon_pixels(path, sample=(0.5, 0.5)):
+    """Count visible pixels and sample a relative position in a Qt icon grab."""
+    data = Path(path).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path}: not a PNG")
+    pos, width, height, color_type, idat = 8, 0, 0, -1, bytearray()
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        chunk = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", chunk)
+            if depth != 8 or color_type not in (2, 6):
+                raise ValueError(f"{path}: unsupported PNG depth={depth} color_type={color_type}")
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+    channels = 3 if color_type == 2 else 4
+    stride = width * channels
+    centre = ()
+    raw = zlib.decompress(bytes(idat))
+    prev = bytearray(stride)
+    visible = 0
+    for row_index in range(height):
+        offset = row_index * (1 + stride)
+        filt = raw[offset]
+        cur = bytearray(raw[offset + 1 : offset + 1 + stride])
+        for x in range(stride):
+            left = cur[x - channels] if x >= channels else 0
+            up_left = prev[x - channels] if x >= channels else 0
+            cur[x] = _unfilter_png_byte(filt, cur[x], left, prev[x], up_left)
+        if row_index == int(height * sample[1]):
+            i = int(width * sample[0]) * channels
+            centre = tuple(cur[i : i + channels]) + (() if channels == 4 else (255,))
+        visible += width if channels == 3 else sum(1 for a in range(3, stride, 4) if cur[a] > 0)
+        prev = cur
+    return visible, centre
+
+
+def rendered_icon_problems(out_dir):
+    """Check the software-rendered theme icon and both native ARGB frames."""
+    grab = Path(out_dir) / "monochrome-icon.png"
+    if not grab.is_file():
+        return ["monochrome tray icon grab monochrome-icon.png was not written"]
+    visible, _ = icon_pixels(grab)
+    problems = [] if visible > 0 else ["monochrome tray icon rendered 0 visible pixels under software rendering"]
+    for frame, expected in (("first", (125, 90, 210, 255)), ("second", (40, 160, 200, 128))):
+        _, actual = icon_pixels(Path(out_dir) / f"password-{frame}.png")
+        # Qt composites premultiplied pixels. Unpremultiplication can round RGB by one.
+        if any(abs(a - b) > 1 for a, b in zip(actual, expected, strict=True)):
+            problems.append(f"native 1Password {frame} centre pixel {actual}, expected {expected}")
+    return problems
+
+
+def warp_contrast_problems(out_dir, package_icons):
+    def luminance(pixel):
+        rgb = [v / 255 for v in pixel[:3]]
+        linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return sum(c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+
+    problems = []
+    for name in package_icons:
+        path = Path(out_dir) / f"warp-{name}"
+        _, cloud = icon_pixels(path)
+        # Sample the centre of the packaged cloud and the surface just above it.
+        _, near = icon_pixels(path, (0.5, 0.33))
+        low, high = sorted((luminance(cloud), luminance(near)))
+        ratio = (high + 0.05) / (low + 0.05)
+        if ratio < 3:
+            problems.append(f"WARP {name} cloud contrast {ratio:.2f}:1 (expected at least 3:1)")
+    return problems
+
+
+def watch_client_icons(base):
+    """An IN_OPEN watch on each client PNG detects even a read that Qt caches or discards."""
+    folder = base / "client-icons"
+    folder.mkdir()
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "inotify_init1")
+    names = {}
+    try:
+        for name in (
+            "menu-path.png",
+            "foamy-menu-local",
+            "glyph-icon.png",
+            "password-overlay.png",
+            "path-icon.png",
+            "foamy-dir-icon",
+            "connected.png",
+            "disconnected.png",
+            "attention.png",
+            "attention_disconnected.png",
+        ):
+            path = folder / name
+            path.write_bytes(png((220, 30, 20, 255)))
+            watch = libc.inotify_add_watch(fd, os.fsencode(path), 0x20)  # IN_OPEN
+            if watch < 0:
+                raise OSError(ctypes.get_errno(), "inotify_add_watch", path)
+            names[watch] = name
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, names
+
+
+def client_icon_problems(fd, names):
+    # A watch on a file delivers fixed-size events without a filename.
+    try:
+        data = os.read(fd, 65536)
+    except BlockingIOError:
+        return []
+    return [
+        f"unexpected client icon event: {names.get(watch, watch)} (mask {mask:#x})"
+        for watch, mask, _, _ in struct.iter_unpack("iIII", data)
+    ]
+
+
 def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Runtime.qml"):
     sys.path.insert(0, str(KIT / "preview"))
     import harness
@@ -149,7 +273,7 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
         fakebin={name: "#!/bin/sh\nexit 0\n" for name in STUBS},
     )
     build_hostbar(run.host, run.root / "hostbar")
-    install_theme_icon(Path(run.env["XDG_DATA_HOME"]))
+    (run.base / "menu-image.png").write_bytes(png((90, 160, 255, 255)))
     status = run.base / "status"
     events = run.base / "events"
     status.write_text("Passive\n")
@@ -161,6 +285,14 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             "FOAMY_TRAY_STATUS": str(status),
             "FOAMY_TRAY_EVENTS": str(events),
             "FOAMY_TRAY_THEME": theme,
+            "FOAMY_TEST_WARP_PNGS": ",".join(
+                name
+                for name in ("connected.png", "disconnected.png")
+                if (Path("/usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs") / name).is_file()
+            ),
+            # Qt offscreen has no filesystem icon theme. The installed Noto Sans
+            # font supplies named icons through Qt's font icon engine.
+            "QS_ICON_THEME": "Noto Sans",
         }
     )
     if shots:
@@ -168,8 +300,9 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
     # start() brings up the harness's private bus (and qs on it); the fixture
     # joins that bus and registers its items once qs's watcher is up.
     fixture = None
-    run.start()
+    watch_fd, client_icons = watch_client_icons(run.base)
     try:
+        run.start()
         bus = run.env["DBUS_SESSION_BUS_ADDRESS"]
         # The harness keeps the private bus socket in the run's short socket
         # directory; without dbus-daemon the address is a dead one in run.base.
@@ -181,17 +314,26 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             start_new_session=True,
         )
         run.wait(timeout=120)
+        check_problems = client_icon_problems(watch_fd, client_icons)
     finally:
+        os.close(watch_fd)
         run.stop()
         if fixture is not None:
             os.killpg(fixture.pid, signal.SIGTERM)
             fixture.wait(timeout=5)
     host_commands = run.host_commands()
+    render_problems = []
+    if "FOAMY DONE" in run.log:
+        render_problems = rendered_icon_problems(run.out)
+        package_icons = run.env["FOAMY_TEST_WARP_PNGS"].split(",")
+        render_problems.extend(warp_contrast_problems(run.out, filter(None, package_icons)))
     run.ok = (
         "FOAMY DONE" in run.log
         and "FOAMY FAIL" not in run.log
         and not any(marker in run.log for marker in harness.FAILURE_MARKERS + TRAY_ERRORS)
         and not host_commands
+        and not check_problems
+        and not render_problems
     )
     result = next(
         (line.split("FOAMY RESULT ", 1)[1] for line in run.log.splitlines() if "FOAMY RESULT" in line), "no result"
@@ -200,9 +342,12 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
     print(f"{'PASS' if ok else 'FAIL'} runtime {host_name} ({theme}): {result}")
     if not ok:
         errors = [line for line in run.log.splitlines() if any(marker in line for marker in TRAY_ERRORS)]
-        print("\n".join("    " + line for line in (run.failures() + errors or run.log.splitlines()[-40:])))
+        problems = run.failures() + errors + check_problems + render_problems
+        print("\n".join("    " + line for line in (problems or run.log.splitlines()[-40:])))
         for line in host_commands:
             print(f"    host command run: {line}")
+        # The log is in run.base; the socket directory holds only dead sockets.
+        shutil.rmtree(run.sockets)
         print(f"    log kept at {run.base}")
         return False
     if shots:

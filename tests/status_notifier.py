@@ -1,4 +1,4 @@
-"""Synthetic tray apps for tests/runtime.py: three with DBusMenus, one without.
+"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, six without.
 
 Runs only on the private bus that tests/runtime.py gets from the foamy-kit
 harness; it refuses to start on any other bus.
@@ -7,9 +7,11 @@ harness; it refuses to start on any other bus.
 
 Line 1 of the status file is the first app's status (Passive/Active/
 NeedsAttention), line 2 the second app's, line 3 a Spotify-like app's that
-hides to the tray, line 4 an app without a DBusMenu (Passive when missing).
-Menu clicks are appended to the events file as "<item path> <menu id> <event>",
-item method calls as "<item path> - <method>".
+hides to the tray, line 4 an app without a DBusMenu, line 5 a Steam-like app
+that the tray draws as a glyph, line 6 an app whose tray icon names a file by
+its path, line 7 an app whose tray icon is a file in its own icon directory,
+line 8 WARP with a theme icon, line 9 WARP, and line 10 1Password. WARP's line accepts the
+current icon basename after the status. Menu and item actions go to the events file.
 """
 
 import os
@@ -32,16 +34,9 @@ SNI = "org.kde.StatusNotifierItem"
 MENU = "com.canonical.dbusmenu"
 PROPS = "org.freedesktop.DBus.Properties"
 PIXMAP = dbus.Array([(16, 16, dbus.ByteArray(bytes([255, 125, 90, 210]) * 256))], signature="(iiay)")
-# FIFOs with no writer, as a hostile app may point its menu icons at: opening
-# one blocks until a writer appears, so the shell must never open them.
-FIFOS = events_file.parent / "fifo-icons"
-FIFOS.mkdir(exist_ok=True)
-for fifo in ("fifo.png", "foamy-fifo"):
-    if not (FIFOS / fifo).exists():
-        os.mkfifo(FIFOS / fifo)
-
-# tests/runtime.py's theme icon, sent again as a menu entry's icon-data.
-THEME_PNG = Path(os.environ["XDG_DATA_HOME"]) / "icons/hicolor/16x16/apps/foamy-theme-icon.png"
+# All client paths point to ordinary images in a private fixture directory.
+CLIENT_ICONS = events_file.parent / "client-icons"
+MENU_PNG = events_file.parent / "menu-image.png"
 
 
 class Menu(dbus.service.Object):
@@ -132,13 +127,36 @@ class Menu(dbus.service.Object):
         pass
 
 
+PASSWORD_ID = "1Password_status_icon_2"
+PASSWORD_BUS = dbus.service.BusName(f"org.freedesktop.StatusNotifierItem-{os.getpid()}-2", bus=bus)
+
+
 class Item(dbus.service.Object):
-    def __init__(self, path, item_id, title, line, menu, tooltip=""):
+    def __init__(
+        self,
+        path,
+        item_id,
+        title,
+        line,
+        menu,
+        tooltip="",
+        icon_name="",
+        icon_theme_path="",
+        pixmap=True,
+        icon_dir=None,
+    ):
         super().__init__(bus, path)
         self.path = path
         self.item_id = item_id
         self.title = title
         self.tooltip = tooltip
+        self.icon_name = icon_name
+        self.icon_theme_path = icon_theme_path
+        # False for an app that sends no in-memory icon (an empty IconPixmap).
+        self.pixmap = PIXMAP if pixmap else dbus.Array([], signature="(iiay)")
+        self.frame = ""
+        # Where the file lives that the status line names after the status.
+        self.icon_dir = icon_dir
         self.line = line
         # The item's exported Menu, or None for an app without a DBusMenu.
         self.menu_path = menu.path if menu else None
@@ -152,14 +170,19 @@ class Item(dbus.service.Object):
             "Id": self.item_id,
             "Title": self.title,
             "Status": self.status,
-            "IconName": "",
-            "IconPixmap": PIXMAP,
+            "IconName": self.icon_name,
+            "IconPixmap": self.pixmap,
             "ItemIsMenu": False,
             "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), self.tooltip, ""), signature="sa(iiay)ss"),
         }
+        if self.item_id == PASSWORD_ID:
+            props["OverlayIconName"] = str(CLIENT_ICONS / "password-overlay.png")
         # An app without a DBusMenu has no Menu property.
         if self.menu_path:
             props["Menu"] = dbus.ObjectPath(self.menu_path)
+        # Where Quickshell looks for an IconName that the icon theme lacks.
+        if self.icon_theme_path:
+            props["IconThemePath"] = self.icon_theme_path
         return props
 
     @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
@@ -186,33 +209,50 @@ class Item(dbus.service.Object):
     def NewStatus(self, status):
         pass
 
+    @dbus.service.signal(SNI, signature="")
+    def NewIcon(self):
+        pass
+
     def poll(self):
         if not self.registered:
             try:
                 watcher = bus.get_object("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher")
-                watcher.RegisterStatusNotifierItem(self.path, dbus_interface="org.kde.StatusNotifierWatcher")
+                address = PASSWORD_BUS.get_name() if self.item_id == PASSWORD_ID else self.path
+                watcher.RegisterStatusNotifierItem(address, dbus_interface="org.kde.StatusNotifierWatcher")
                 self.registered = True
             except dbus.DBusException:
                 return True
         lines = status_file.read_text().split("\n") if status_file.exists() else []
-        status = (lines[self.line].strip() if len(lines) > self.line else "") or "Passive"
+        fields = lines[self.line].split() if len(lines) > self.line else []
+        status = fields[0] if fields else "Passive"
+        if self.item_id == PASSWORD_ID:
+            frame = fields[1] if len(fields) > 1 else "first"
+            if self.frame != frame:
+                self.frame = frame
+                pixel = bytes([255, 125, 90, 210] if frame == "first" else [128, 40, 160, 200])
+                data = pixel * 256 if frame != "invalid" else b"short"
+                self.pixmap = dbus.Array([(16, 16, dbus.ByteArray(data))], signature="(iiay)")
+                self.NewIcon()
+        if self.icon_dir and len(fields) > 1 and str(self.icon_dir / fields[1]) != self.icon_name:
+            self.icon_name = str(self.icon_dir / fields[1])
+            self.NewIcon()
         if status != self.status:
             self.status = status
             self.NewStatus(status)
         return True
 
 
-# Menu icons: "Open window" names a FIFO by absolute path, "Quit" names one
+# Menu icons: "Open window" names a client PNG by absolute path, "Quit" names one
 # through the menu's IconThemePath fallback, "Stations" is a plain theme name.
 first_menu = Menu(
     "/org/foamy/One/Menu",
     "/org/foamy/One",
     [
-        (1, {"label": "Open window", "icon-name": str(FIFOS / "fifo.png")}, []),
+        (1, {"label": "Open window", "icon-name": str(CLIENT_ICONS / "menu-path.png")}, []),
         (2, {"type": "separator"}, []),
         (
             3,
-            {"label": "Stations", "icon-name": "foamy-theme-icon"},
+            {"label": "Stations", "icon-name": "plus"},
             [
                 (31, {"label": "Radio A", "toggle-type": "radio", "toggle-state": 0}, []),
                 (32, {"label": "Radio B", "toggle-type": "radio", "toggle-state": 1}, []),
@@ -220,16 +260,21 @@ first_menu = Menu(
         ),
         # A label with line breaks: the row must still draw one line.
         (4, {"label": "Offline mode\nsecond line\nthird line", "enabled": False}, []),
-        (5, {"label": "Quit", "icon-name": "foamy-fifo"}, []),
+        (5, {"label": "Quit", "icon-name": "foamy-menu-local"}, []),
     ],
-    icon_theme_path=[str(FIFOS)],
+    icon_theme_path=[str(CLIENT_ICONS)],
 )
 second_menu = Menu(
     "/org/foamy/Two/Menu",
     "/org/foamy/Two",
     [
-        # An in-memory icon (icon-data), as most toolkits send.
-        (1, {"label": "Second action", "icon-data": dbus.ByteArray(THEME_PNG.read_bytes())}, []),
+        # An in-memory icon (icon-data), as most toolkits send, and a label
+        # with markup, which the menu must draw as plain text.
+        (1, {"label": "<b>Second</b> action", "icon-data": dbus.ByteArray(MENU_PNG.read_bytes())}, []),
+        # A menu taller than any screen, so it scrolls, ending with an
+        # oversized label holding C0 control characters.
+        *[(100 + n, {"label": f"Item {n}"}, []) for n in range(1, 40)],
+        (140, {"label": "Item 40\x07\x1b\x7f\u009f " + "Z" * 5000}, []),
     ],
 )
 # Spotify's real menu layout (busctl, read-only).
@@ -243,14 +288,55 @@ spotify_menu = Menu(
         (5, {"label": "Exit"}, []),
     ],
 )
+# The shape of Spotify's menu (two entries around a separator), so a card
+# that switches from one menu to the other keeps its size.
+steam_menu = Menu(
+    "/org/foamy/Steam/Menu",
+    "/org/foamy/Steam",
+    [
+        (1, {"label": "Library"}, []),
+        (2, {"type": "separator"}, []),
+        (3, {"label": "Exit Steam"}, []),
+    ],
+)
 items = [
-    Item("/org/foamy/One", "foamy-test", "Test app", 0, first_menu),
+    Item("/org/foamy/One", "foamy-test", "Test app", 0, first_menu, icon_name="plus"),
     # An oversized, multi-line tooltip title with markup, as any app may send.
-    Item(
-        "/org/foamy/Two", "foamy-second", "Second app", 1, second_menu, "<b>Second</b> " + "A" * 20000 + "\nline" * 60
-    ),
+    Item("/org/foamy/Two", "asterisk", "Second app", 1, second_menu, "<b>Second</b> " + "A" * 20000 + "\nline" * 60),
     Item("/org/foamy/Spotify", "spotify-client", "spotify", 2, spotify_menu),
     Item("/org/foamy/Plain", "foamy-plain", "Plain app", 3, None),
+    Item("/org/foamy/Steam", "steam", "Steam", 4, steam_menu, icon_name=str(CLIENT_ICONS / "glyph-icon.png")),
+    # Tray icons that name a file: by its path, and by a name that only the
+    # app's own icon directory (IconThemePath) has.
+    Item(
+        "/org/foamy/PathIcon",
+        "foamy-path-icon",
+        "Path icon app",
+        5,
+        None,
+        icon_name=str(CLIENT_ICONS / "path-icon.png"),
+    ),
+    Item(
+        "/org/foamy/DirIcon",
+        "foamy-dir-icon",
+        "Icon directory app",
+        6,
+        None,
+        icon_name="foamy-dir-icon",
+        icon_theme_path=str(CLIENT_ICONS),
+    ),
+    Item("/StatusNotifierItem", PASSWORD_ID, "Spotify", 9, spotify_menu),
+    Item("/org/foamy/Themed", "warp-themed", "warp-taskbar", 7, None, icon_name="plus"),
+    Item(
+        "/org/foamy/Warp",
+        "foamy-warp",
+        "warp-taskbar",
+        8,
+        None,
+        icon_name=str(CLIENT_ICONS / "connected.png"),
+        pixmap=False,
+        icon_dir=CLIENT_ICONS,
+    ),
 ]
 for item in items:
     GLib.timeout_add(50, item.poll)

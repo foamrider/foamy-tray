@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import Quickshell
 import QtQuick
 import QtQuick.Effects
@@ -17,9 +18,16 @@ BarWidget {
   property bool trayMenuOpen: false
   property var activeTrayItem: null
   property var activeTrayAnchor: null
+  property var menuTooltipSuppressedAnchor: null
+  readonly property var hostBar: bar
   // The 4.5 bar puts its open-panel mark under this item: the icon whose
-  // menu is open, not the middle of the whole tray.
-  readonly property Item openPanelIndicatorItem: trayMenuOpen ? activeTrayAnchor : null
+  // menu is open, not the middle of the whole tray. It stays named while a
+  // closed menu's card fades out, as the bar fades the mark out with it.
+  // The bar places the mark only when this item changes, not when the item
+  // moves later, so reanchorAfterLayout sets markReleased for a moment to
+  // name it again.
+  property bool markReleased: false
+  readonly property Item openPanelIndicatorItem: (trayMenuOpen || trayMenuPopup.visible) && !markReleased ? activeTrayAnchor : null
   // The open menu's card and its body (TrayMenu, built on first open).
   readonly property alias menuPopup: trayMenuPopup
   readonly property Item trayMenu: trayMenuPopup.bodyItem
@@ -30,6 +38,27 @@ BarWidget {
     return item.status !== Status.Passive
   })
   readonly property int trayItemExtent: Style.bar.iconSlot
+
+  // Quickshell 0.3.2 omits the service address from its QML item. Match
+  // only an unambiguous native ID, counting passive registrations as well.
+  readonly property var passwordItem: {
+    const matches = SystemTray.items.values.filter(entry => entry.id.length <= 32 && /^1Password_status_icon_[1-9][0-9]{0,9}$/.test(entry.id))
+    const item = matches.length === 1 ? matches[0] : null
+    return visible && item && item.status !== Status.Passive && !TrayModel.customGlyph(item, setting("glyphs", null)) && /^image:\/\/qspixmap\/[0-9]+\/[0-9]+$/.test(item.icon) ? item : null
+  }
+  // A bar exists per monitor. The host lists all instances of this widget,
+  // so only the first visible one needing this frame owns the reader.
+  readonly property var passwordHost: passwordItem && hostBar ? hostBar.moduleWidgets(moduleName).find(widget => widget.passwordItem === passwordItem) : null
+  readonly property OnePasswordPixmap loadedPasswordReader: passwordReader.item as OnePasswordPixmap
+  readonly property string passwordFrame: loadedPasswordReader ? loadedPasswordReader.image : ""
+  Loader {
+    id: passwordReader
+    active: root.passwordHost === root
+    sourceComponent: OnePasswordPixmap {
+      itemId: root.passwordItem ? root.passwordItem.id : ""
+      revision: root.passwordItem ? root.passwordItem.icon : ""
+    }
+  }
 
   // The bar parents its tray-section widgets here. Keep them alongside the
   // app icons, with no drawer.
@@ -105,6 +134,13 @@ BarWidget {
       openers[i].opener.destroy()
   }
 
+  function clearTrayMenu() {
+    reanchorAfterLayout.stop()
+    resetTrayMenu()
+    activeTrayItem = null
+    activeTrayAnchor = null
+  }
+
   function enterSubmenu(entry, title) {
     var opener = submenuOpenerComponent.createObject(root, {
       menu: entry
@@ -132,6 +168,8 @@ BarWidget {
 
   function close() {
     trayMenuOpen = false
+    if (!trayMenuPopup.visible)
+      clearTrayMenu()
   }
 
   // An app that quits or turns passive takes its icon with it. Close its
@@ -139,6 +177,25 @@ BarWidget {
   // anchored to the whole tray and without the open-panel mark.
   onTrayItemsChanged: if (trayMenuOpen && trayItems.indexOf(activeTrayItem) < 0)
     close()
+
+  function hideTooltipFor(target) {
+    if (hostBar && target && typeof hostBar.hideTooltip === "function")
+      hostBar.hideTooltip(target)
+  }
+
+  function syncActiveMenuAnchor() {
+    var next = trayMenuOpen ? activeTrayAnchor : null
+    if (menuTooltipSuppressedAnchor === next)
+      return
+    if (menuTooltipSuppressedAnchor)
+      menuTooltipSuppressedAnchor.menuOpen = false
+    menuTooltipSuppressedAnchor = next
+    if (next)
+      next.menuOpen = true
+  }
+
+  onTrayMenuOpenChanged: syncActiveMenuAnchor()
+  onActiveTrayAnchorChanged: syncActiveMenuAnchor()
 
   // An app without a DBusMenu has no menu to open. Quickshell's
   // item.display() only logs "No menu present" for it and never calls the
@@ -151,17 +208,22 @@ BarWidget {
     // activeTrayItem.menu, so assigning a new item invalidates the old root's
     // children immediately, before any nested opener referencing them would
     // otherwise get torn down.
-    var switching = trayMenuOpen && activeTrayAnchor !== anchorItem
+    var shown = trayMenuPopup.visible
     resetTrayMenu()
     activeTrayItem = item
     activeTrayAnchor = anchorItem
     trayMenuOpen = true
-    // An open card moving to another icon needs a new anchor rect.
-    if (switching)
-      Qt.callLater(function () {
-        trayMenuPopup.anchor.updateAnchor()
-      })
+    hideTooltipFor(anchorItem)
+    // A card that is still shown (open, or fading out after a close) is not
+    // anchored again as it opens, so give it the new icon's place.
+    if (shown)
+      Qt.callLater(reanchorTrayMenu)
     focusTrayMenu()
+  }
+
+  // The card computes its place from its icon only when it is anchored.
+  function reanchorTrayMenu() {
+    trayMenuPopup.anchor.updateAnchor()
   }
 
   // Keys reach the menu once the focus grab hands the card keyboard focus.
@@ -189,23 +251,6 @@ BarWidget {
       return false
     openTrayMenu(trayItems[next], trayAnchor(next))
     return true
-  }
-
-  function trayIconSource(icon) {
-    // Quickshell already resolves the tray icon into a ready-to-use image://
-    // URL, including a "?path=" fallback search dir for apps that ship their
-    // tray icon outside a standard theme (e.g. Steam's flat public/ dir). Hand
-    // it straight to Image; guessing a theme sub-directory here only broke
-    // apps whose layout didn't match the guess.
-    return String(icon || "")
-  }
-
-  // Symbolic icons ship a fixed fill (often near-white) that the host is meant
-  // to recolor to its foreground; detect them by the freedesktop "-symbolic"
-  // name suffix so they can be tinted instead of rendered as-is.
-  function iconIsSymbolic(icon) {
-    var name = String(icon || "").split("?")[0]
-    return name.slice(-9) === "-symbolic"
   }
 
   // Hyprland's mapped windows, for apps that hide to the tray (TrayModel.appWindow).
@@ -270,10 +315,61 @@ BarWidget {
   Repeater {
     id: trayIcons
     model: root.trayItems
+    // trayItems is a new array whenever any app's status changes, so the
+    // Repeater replaces every icon, and the old icon the menu was anchored
+    // to is gone. Anchor the menu to its app's new icon.
+    onItemAdded: function (index, item) {
+      if (!root.activeTrayItem || root.trayItems[index] !== root.activeTrayItem)
+        return
+      root.activeTrayAnchor = item
+    }
+    onItemRemoved: function (index, item) {
+      if (item === root.activeTrayAnchor)
+        root.activeTrayAnchor = null
+      if (item === root.menuTooltipSuppressedAnchor)
+        root.menuTooltipSuppressedAnchor = null
+    }
     TrayItem {
       required property int index
+      passwordImage: modelData === root.passwordItem && root.passwordHost ? root.passwordHost.passwordFrame : ""
       x: root.vertical ? (root.barSize - width) / 2 : index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0)
       y: root.vertical ? index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0) : (root.barSize - height) / 2
+    }
+  }
+
+  // The open menu's icon and each item it lies in, as "x y" pairs. The card
+  // and the bar's mark take their place from the icon only when they are
+  // anchored, but the icon moves when an app or a widget in the tray's
+  // section comes, goes or resizes, and with the tray when a widget beside
+  // it does. Reading x and y up the parent chain makes this change with
+  // every such move, also one inside the tray that leaves the icon where it
+  // was on the screen: the bar draws the mark in the tray's own slot.
+  readonly property string activeTrayAnchorPlace: {
+    var place = []
+    var item = activeTrayAnchor
+    while (item) {
+      place.push(item.x, item.y)
+      item = item.parent
+    }
+    return place.join(" ")
+  }
+  onActiveTrayAnchorPlaceChanged: if (trayMenuOpen)
+    reanchorAfterLayout.restart()
+
+  // The bar's layout pass of the next frame can move the icon again (the
+  // tray's slot after its icons), so anchor the card and the bar's mark
+  // again on the second frame after the last move.
+  FrameAnimation {
+    id: reanchorAfterLayout
+    onTriggered: {
+      if (currentFrame < 2)
+        return
+      stop()
+      if (!root.trayMenuOpen)
+        return
+      root.reanchorTrayMenu()
+      root.markReleased = true
+      root.markReleased = false
     }
   }
 
@@ -294,8 +390,8 @@ BarWidget {
     // two have different geometry. Wait for the fade to actually finish.
     // Switching to a different tray item still resets immediately, from
     // openTrayMenu() itself.
-    onVisibleChanged: if (!visible)
-      root.resetTrayMenu()
+    onVisibleChanged: if (!visible && !root.trayMenuOpen)
+      root.clearTrayMenu()
     // Ordinary tray menus may use the available screen height (the card caps
     // itself there), so Steam doesn't scroll when every row fits.
     onOpenChanged: if (open)
@@ -328,10 +424,11 @@ BarWidget {
   // status-specific shapes while keeping them visible on either theme.
   component TrayIcon: Item {
     id: trayIconRoot
-    required property var icon
+    required property string icon
+    readonly property bool failed: trayIconImage.status === Image.Error
     property bool monochrome: false
-    property bool attention: false
-    readonly property bool recolor: monochrome || root.iconIsSymbolic(icon)
+    readonly property bool recolor: monochrome || TrayModel.iconIsSymbolic(icon)
+    readonly property bool recolorWithEffect: recolor && GraphicsInfo.api !== GraphicsInfo.Software
 
     Image {
       id: trayIconImage
@@ -341,28 +438,19 @@ BarWidget {
       // which leaves PNG icons upscaled and blurry on HiDPI displays.
       sourceSize.width: Math.round(Math.min(width, height) * Screen.devicePixelRatio)
       sourceSize.height: Math.round(Math.min(width, height) * Screen.devicePixelRatio)
-      source: root.trayIconSource(trayIconRoot.icon)
-      // Kept as a hidden layer so the effect can sample it as a texture.
-      visible: !trayIconRoot.recolor
-      layer.enabled: trayIconRoot.recolor
+      source: trayIconRoot.icon
+      // Kept as a hidden layer only when MultiEffect can sample and draw it;
+      // the software renderer draws nothing for MultiEffect.
+      visible: !trayIconRoot.recolorWithEffect
+      layer.enabled: trayIconRoot.recolorWithEffect
     }
 
     MultiEffect {
       anchors.fill: trayIconImage
       source: trayIconImage
-      visible: trayIconRoot.recolor
+      visible: trayIconRoot.recolorWithEffect
       colorization: 1.0
       colorizationColor: root.foreground
-    }
-
-    Rectangle {
-      visible: trayIconRoot.attention
-      anchors.top: parent.top
-      anchors.right: parent.right
-      width: parent.width / 3
-      height: width
-      radius: width / 2
-      color: Commons.Color.urgent
     }
   }
 
@@ -370,11 +458,16 @@ BarWidget {
     id: trayItemRoot
 
     required property var modelData
-    readonly property string connectionIcon: TrayModel.warpConnectionIcon(modelData)
+    property bool menuOpen: false
+    readonly property string warpState: TrayModel.warpState(modelData)
     // Special cases are matched by the item's id or title (TrayModel.js),
     // never by its tooltip.
     readonly property string replacementGlyph: TrayModel.replacementGlyph(modelData, root.setting("glyphs", null))
-    readonly property bool useReplacementGlyph: replacementGlyph !== ""
+    required property string passwordImage
+    readonly property string iconSource: replacementGlyph ? "" : passwordImage || TrayModel.warpArtwork(warpState) || TrayModel.iconSource(modelData.icon, function (name) {
+      return Quickshell.hasThemeIcon(name)
+    }, modelData.id)
+    readonly property string displayGlyph: replacementGlyph || (iconSource && !(warpState && trayImage.failed) ? "" : TrayModel.fallbackGlyph(modelData))
     readonly property bool primaryClickOpensMenu: TrayModel.primaryClickOpensMenu(modelData)
     // Apps that hide to the tray and ignore Activate (Spotify).
     readonly property var windowApp: TrayModel.windowApp(modelData)
@@ -401,26 +494,66 @@ BarWidget {
       menu: trayItemRoot.windowApp ? trayItemRoot.modelData.menu : null
     }
 
+    // The software renderer draws both PNGs directly. Keep the white cloud
+    // and the disconnected icon's gray body readable on light or clear bars.
+    Rectangle {
+      anchors.fill: trayImage
+      anchors.margins: -Style.space(1)
+      radius: Style.space(3)
+      visible: trayItemRoot.warpState !== "" && trayImage.visible && GraphicsInfo.api === GraphicsInfo.Software
+      readonly property color surface: root.hostBar ? root.hostBar.background : Commons.Color.background
+      // Cap the backing at #2b2b2b (or a darker theme shade) so even the
+      // package's #797979 body has at least 3:1 contrast.
+      color: Qt.hsva(surface.hsvHue, surface.hsvSaturation, Math.min(surface.hsvValue, 0.17), 1)
+    }
+
     TrayIcon {
+      id: trayImage
       anchors.centerIn: parent
-      visible: !trayItemRoot.useReplacementGlyph
+      visible: trayItemRoot.displayGlyph === ""
       width: Style.space(12)
       height: Style.space(12)
-      icon: trayItemRoot.connectionIcon
-      attention: trayItemRoot.connectionIcon !== String(trayItemRoot.modelData.icon || "")
-      // WARP ships white PNGs without a symbolic icon name.
-      monochrome: TrayModel.monochrome(trayItemRoot.modelData)
+      monochrome: TrayModel.appKind(trayItemRoot.modelData) === "warp"
+      icon: trayItemRoot.iconSource
     }
 
     OpticalGlyph {
+      id: itemGlyph
       anchors.centerIn: parent
-      visible: trayItemRoot.useReplacementGlyph
+      visible: trayItemRoot.displayGlyph !== ""
       width: Style.bar.iconCanvas
       height: Style.bar.iconCanvas
-      text: trayItemRoot.replacementGlyph
+      text: trayItemRoot.displayGlyph
       fontFamily: root.fontFamily
       fontSize: Style.font.body
+      paintedSize: trayItemRoot.warpState && !trayItemRoot.replacementGlyph ? width : 0
       color: root.foreground
+    }
+
+    // A short minus below the cloud marks an offline connection at bar size.
+    Rectangle {
+      objectName: "warpOfflineMark"
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.top: parent.verticalCenter
+      anchors.topMargin: Style.space(4)
+      width: Style.space(5)
+      height: Style.space(2)
+      radius: height / 2
+      color: itemGlyph.color
+      visible: trayImage.failed && !trayItemRoot.replacementGlyph && trayItemRoot.warpState.endsWith("disconnected")
+    }
+
+    Rectangle {
+      objectName: "warpAttentionDot"
+      anchors.right: parent.horizontalCenter
+      anchors.rightMargin: -Style.space(6)
+      anchors.bottom: parent.verticalCenter
+      anchors.bottomMargin: Style.space(2)
+      width: Style.space(4)
+      height: width
+      radius: width / 2
+      color: Commons.Color.urgent
+      visible: !trayItemRoot.replacementGlyph && (trayItemRoot.warpState === "attention" || trayItemRoot.warpState === "attention_disconnected")
     }
 
     MouseArea {
@@ -430,9 +563,9 @@ BarWidget {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onEntered: if (root.bar)
-        root.bar.showTooltip(trayItemRoot, root.trayTooltip(modelData))
+        root.hostBar.showTooltip(trayItemRoot, root.trayTooltip(trayItemRoot.modelData))
       onExited: if (root.bar)
-        root.bar.hideTooltip(trayItemRoot)
+        root.hostBar.hideTooltip(trayItemRoot)
       onPressed: function (mouse) {
         if (mouse.button === Qt.RightButton) {
           trayItemRoot.displayMenu()
@@ -454,6 +587,6 @@ BarWidget {
       }
     }
 
-    readonly property bool tooltipHovered: visible && opacity > 0 && mouseArea.containsMouse
+    readonly property bool tooltipHovered: visible && opacity > 0 && mouseArea.containsMouse && !menuOpen
   }
 }

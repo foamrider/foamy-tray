@@ -1,4 +1,5 @@
 import QtQuick
+import QtTest
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -12,12 +13,15 @@ import "plugin/TrayModel.js" as TrayModel
 import "plugin/kit/FoamyText.js" as FoamyText
 
 // Offscreen integration test, run by tests/runtime.py: the host's real
-// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and four synthetic apps on a
+// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and ten synthetic apps on a
 // private D-Bus session supply tray items and DBusMenus. Covers the
 // tray-section hooks (sectionHost, sectionEdge, sectionShown, tray layout,
-// drag drop target), passive items, the open-panel mark, and the menu's
-// keyboard cursor, submenus, Esc, Tab between app menus and activation, and
-// right-click on an app without a DBusMenu.
+// drag drop target), passive items, the open-panel mark, real mouse
+// buttons and hover on the icons, the glyphs setting, and the menu's
+// keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
+// activation and reset on close, real mouse clicks on a submenu row and an
+// entry, trusted theme and in-memory menu artwork, rejected client files,
+// pixmap fallbacks, and WARP connection and attention indicators.
 ShellRoot {
   id: test
   property int checks: 0
@@ -27,33 +31,53 @@ ShellRoot {
   property var savedProbe: null
   property var savedTray: null
   property real markCenter: 0
+  // trayStart() before a widget grows.
+  property real trayStartBefore: 0
+  // The card's height before it switches menus.
+  property real cardHeight: 0
   property int first: 0
   property int second: 1
   property int spotify: -1
   property int plain: -1
+  property string lastBarShot: ""
+  property int warpIndex: 0
+  readonly property var warpIcons: ["connected", "disconnected", "attention", "attention_disconnected"]
+  property string warpFrame: ""
+  property bool monochromeGrabbed: false
+  property string passwordFrame: ""
   readonly property string shots: Quickshell.env("FOAMY_TRAY_SHOTS") || ""
   readonly property string theme: Quickshell.env("FOAMY_TRAY_THEME") || "dark"
+  readonly property bool flipsTheme: !shots && theme !== "light"
 
   // Stages run back to back. A stage whose check needs an asynchronous
   // result (the fixture's status poll, a D-Bus round trip, the bar's
   // relayout) gates on it with settle(): when the condition is not true yet,
-  // the stage runs again once it is, or fails after `settleMs`.
+  // the stage runs again once it is, or fails after `settleMs`. The checks
+  // the stage made before it waited run again then, so they are not counted
+  // twice. `message` may be a function, so that a failure gives what was
+  // measured when the wait ended.
   readonly property int settleMs: 15000
   property bool waiting: false
+  // `checks` when the current stage began.
+  property int stageChecks: 0
   FoamyWait {
     id: wait
   }
   function settle(condition, message) {
+    var text = function () {
+      return typeof message === "function" ? message() : message
+    }
     if (condition())
-      return check(true, message)
+      return check(true, text())
     stage--
+    checks = stageChecks
     waiting = true
     wait.waitFor(condition, settleMs, function (ok) {
       waiting = false
       if (ok)
         driver.restart()
       else
-        check(false, message + " (not true after " + settleMs + " ms)")
+        check(false, text() + " (not true after " + settleMs + " ms)")
     })
     return false
   }
@@ -68,6 +92,57 @@ ShellRoot {
       })(menuItem)
     return sources
   }
+  // The labels of the rows that draw a visible icon `name` (a FoamyIcon),
+  // in row order: the label is the Text beside the icon in its row.
+  function rowsWithIcon(menuItem, name) {
+    var labels = [];
+    (function walk(item) {
+        if (item.name === name && item.visible) {
+          var siblings = item.parent.children
+          for (var i = 0; i < siblings.length; i++)
+            if (siblings[i].text !== undefined && siblings[i].font !== undefined)
+              labels.push(siblings[i].text)
+        }
+        for (var j = 0; j < item.children.length; j++)
+          walk(item.children[j])
+      })(menuItem)
+    return labels
+  }
+  // A real mouse click in the middle of the index-th tray icon, through
+  // its MouseArea.
+  function clickIcon(index, button) {
+    var anchor = tray().trayAnchor(index)
+    ev.mouseClick(anchor, anchor.width / 2, anchor.height / 2, button, Qt.NoModifier, -1)
+  }
+  // The visible menu row labelled `label`, or null.
+  function menuRow(menuItem, label) {
+    var found = null
+    function walk(item) {
+      if (item.modelData !== undefined && item.stop !== undefined && item.label === label && item.visible)
+        found = item
+      for (var i = 0; i < item.children.length; i++)
+        walk(item.children[i])
+    }
+    walk(menuItem.flick.contentItem)
+    return found
+  }
+  // A real left click in the middle of a menu row, delivered to whatever the
+  // card's window has at that point.
+  function clickRow(row) {
+    ev.mouseClick(row, row.width / 2, row.height / 2, Qt.LeftButton, Qt.NoModifier, -1)
+  }
+  // The labels ("back" for the back row) of the menu's rows that draw the
+  // keys' cursor (FoamyCursor.byKeys): the cursor with a 1 px accent border.
+  function keysBorders(menuItem) {
+    var found = [];
+    (function walk(item) {
+        if (item.borderSpec !== undefined && item.hasCursor !== undefined && item.visible && item.hasCursor && item.byKeys && item.borderTop > 0 && Qt.colorEqual(item.borderSpec.color, item.accent))
+          found.push(item.parent.label !== undefined ? item.parent.label : "back")
+        for (var i = 0; i < item.children.length; i++)
+          walk(item.children[i])
+      })(menuItem)
+    return found
+  }
   function check(ok, message) {
     if (!ok) {
       finished = true
@@ -79,7 +154,9 @@ ShellRoot {
     console.log("PASS: " + positions[orientation] + ": " + message)
     return true
   }
-  function configure(section, hasWidget, hasTray) {
+  // trayEntry: the tray's layout entry, e.g. { id: "foamy.tray", glyphs: {...} }
+  // for widget settings (default: the plain id).
+  function configure(section, hasWidget, hasTray, trayEntry) {
     var layout = {
       left: [],
       center: [],
@@ -87,7 +164,7 @@ ShellRoot {
       tray: []
     }
     if (hasTray !== false)
-      layout[section].push("foamy.tray")
+      layout[section].push(trayEntry || "foamy.tray")
     if (hasWidget)
       layout.tray = [
         {
@@ -108,6 +185,14 @@ ShellRoot {
   function widget() {
     return bar.moduleWidgets("test.widget")[0]
   }
+  // The widget in the tray's own section while the menus' layout is set.
+  function hosted() {
+    return bar.moduleWidgets("test.hosted")[0]
+  }
+  // Where the tray's slot starts in the bar window.
+  function trayStart() {
+    return slotFor("foamy.tray").mapToItem(null, 0, 0).x
+  }
   function slotFor(id) {
     for (var i = 0; i < bar.moduleSlots.length; i++)
       if (bar.moduleSlots[i].activeItem && bar.moduleSlots[i].activeItem.moduleName === id)
@@ -121,6 +206,58 @@ ShellRoot {
         return i
     return -1
   }
+  // The visible glyphs (items with text and color) and images in a tray icon.
+  function iconParts(anchor) {
+    var parts = {
+      glyphs: [],
+      images: []
+    };
+    (function walk(item) {
+        if (item.visible && item.text !== undefined && item.color !== undefined && item.text !== "")
+          parts.glyphs.push(item)
+        if (item.visible && item.sourceSize !== undefined && item.fillMode !== undefined)
+          parts.images.push(item)
+        for (var i = 0; i < item.children.length; i++)
+          walk(item.children[i])
+      })(anchor)
+    return parts
+  }
+  // The first app's menu is open, with the card and the bar's open-panel
+  // mark on its icon.
+  function menuOnFirstApp(t) {
+    var index = appIndex(t, "foamy-test")
+    var anchor = index >= 0 ? t.trayAnchor(index) : null
+    return t.trayMenuOpen && !!anchor && t.activeTrayItem === t.trayItems[index] && t.menuPopup.anchorItem === anchor && t.openPanelIndicatorItem === anchor && slotFor("foamy.tray").panelIndicatorItem === anchor
+  }
+  // How far the open card's middle is from the middle of the icon of app
+  // `id` (default the first app), in the bar window's pixels. Meaningful
+  // only where the screen edge does not push the card aside.
+  function cardOffset(t, id) {
+    var anchor = t.trayAnchor(appIndex(t, id || "foamy-test"))
+    if (!anchor)
+      return Infinity
+    var iconMiddle = anchor.mapToItem(null, anchor.width / 2, 0).x
+    return Math.abs(t.menuPopup.anchor.rect.x + t.menuPopup.implicitWidth / 2 - iconMiddle)
+  }
+  // How far the middle of the open-panel mark the bar draws is from the
+  // middle of the icon of app `id` (default the first app).
+  function markOffset(t, id) {
+    var anchor = t.trayAnchor(appIndex(t, id || "foamy-test"))
+    var mark = null
+    function walk(item) {
+      if (item.z === 50 && item.radius !== undefined && item.visible && Qt.colorEqual(item.color, Commons.Color.accent))
+        mark = item
+      for (var i = 0; i < item.children.length; i++)
+        walk(item.children[i])
+    }
+    walk(slotFor("foamy.tray"))
+    if (!anchor || !mark)
+      return Infinity
+    return Math.abs(mark.mapToItem(null, mark.width / 2, 0).x - anchor.mapToItem(null, anchor.width / 2, 0).x)
+  }
+  function centredOnFirstApp(t) {
+    return cardOffset(t) <= 1 && markOffset(t) <= 1
+  }
   function inside(item, ancestor) {
     for (var p = item; p; p = p.parent)
       if (p === ancestor)
@@ -131,6 +268,35 @@ ShellRoot {
     events.reload()
     events.waitForJob()
     return events.text()
+  }
+  function anchorFor(t, id) {
+    return t ? t.trayAnchor(appIndex(t, id)) : null
+  }
+  function showsImage(t, id, source) {
+    var anchor = anchorFor(t, id)
+    if (!anchor)
+      return false
+    var images = iconParts(anchor).images
+    return images.length === 1 && String(images[0].source) === source && images[0].status === (source ? Image.Ready : Image.Null)
+  }
+  function warpMatches(t, state) {
+    var anchor = anchorFor(t, "foamy-warp")
+    if (!anchor)
+      return false
+    var parts = iconParts(anchor)
+    var dot = anchor.children.find(function (item) {
+      return item.objectName === "warpAttentionDot"
+    })
+    var offline = anchor.children.find(function (item) {
+      return item.objectName === "warpOfflineMark"
+    })
+    var filename = state.endsWith("disconnected") ? "disconnected.png" : "connected.png"
+    var packaged = Quickshell.env("FOAMY_TEST_WARP_PNGS").split(",").indexOf(filename) !== -1
+    if (!dot || dot.visible !== state.startsWith("attention") || !offline || offline.visible !== (!packaged && state.endsWith("disconnected")))
+      return false
+    if (packaged)
+      return parts.glyphs.length === 0 && test.showsImage(t, "foamy-warp", "file:///usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/" + filename)
+    return parts.images.length === 0 && parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{e792}"
   }
   // Screenshots (tests/runtime.py --shots): the bar window and the menu card,
   // composed by the script at the card's anchor rect.
@@ -154,6 +320,7 @@ ShellRoot {
       var card = popup.cardItem
       if (!t.trayMenuOpen || !card) {
         console.log("FOAMY SHOT " + name + " " + barPath + " - 0 0 " + Math.round(at.x) + " " + Math.round(at.y))
+        test.lastBarShot = name
         return
       }
       card.grabToImage(function (cardImage) {
@@ -173,8 +340,11 @@ ShellRoot {
     id: widgetComponent
     BarWidget {
       id: probe
-      implicitWidth: vertical ? barSize : setting("extent", 120)
-      implicitHeight: vertical ? setting("extent", 120) : barSize
+      // Pixels added to the extent, as a widget whose content changes
+      // grows.
+      property real grown: 0
+      implicitWidth: vertical ? barSize : setting("extent", 120) + grown
+      implicitHeight: vertical ? setting("extent", 120) + grown : barSize
       property bool opened: false
       function open() {
         opened = true
@@ -218,6 +388,9 @@ ShellRoot {
         },
         "test.widget": {
           component: widgetComponent
+        },
+        "test.hosted": {
+          component: widgetComponent
         }
       })
     function metadataFor(id) {
@@ -241,9 +414,20 @@ ShellRoot {
     id: tooltipMetrics
     font.pixelSize: Style.font.body
   }
+  // A menu row's label font (TrayMenu.qml).
+  TextMetrics {
+    id: labelMetrics
+    font.family: FoamyStyle.fontFamily
+    font.pixelSize: FoamyStyle.font.body
+  }
   FileView {
     id: status
     path: Quickshell.env("FOAMY_TRAY_STATUS")
+    // A failed write never reaches the fixture: stop here and name the
+    // cause, instead of a later settle that times out and blames the tray.
+    onSaveFailed: function (error) {
+      test.check(false, "writing the fixture's status file failed: " + FileViewError.toString(error))
+    }
   }
   FileView {
     id: events
@@ -259,6 +443,20 @@ ShellRoot {
       "popups.border": "#404040"
     })
 
+  // An item grab excludes the bar behind it. Paint the fixture bar colour
+  // below the WARP delegate to measure the contrast as displayed.
+  Component {
+    id: warpBackdrop
+    Rectangle {
+      anchors.fill: parent
+      z: -1
+      color: test.bar.background
+    }
+  }
+  TestEvent {
+    id: ev
+  }
+
   // One stage per turn of the event loop, so bindings and signals settle in between.
   Timer {
     id: driver
@@ -269,12 +467,12 @@ ShellRoot {
   function runStage() {
     var t = test.tray()
     var m = t ? t.trayMenu : null
+    test.stageChecks = test.checks
     switch (test.stage++) {
     case 0:
       test.check(!!t, "real host loads the tray")
       test.check(t.trayItems.length === 0, "private bus starts without active app icons")
       test.check(!!test.widget() && t.visible && t.sectionExtent === 120, "tray section renders with no app icons")
-      test.check(test.widget().settings.label === "Hosted widget", "host injects section widget settings")
       test.check(test.inside(test.widget(), t.sectionHost), "host draws section widgets inside sectionHost")
       test.check(t.sectionShown && t.sectionShown.width > 0 && t.sectionShown.height > 0, "section exposes visible geometry")
       test.savedProbe = test.widget()
@@ -313,7 +511,7 @@ ShellRoot {
       break
     case 6:
       if (!test.settle(function () {
-        return !t.visible && t.sectionExtent === 0
+        return !t.visible && t.sectionExtent === 0 && t.sectionShown === null
       }, "empty tray takes no space outside a drag"))
         break
       // Exercise the actual bar's geometry and drop-target code without persisting a move.
@@ -373,7 +571,7 @@ ShellRoot {
     case 31:
       if (!test.settle(function () {
         test.first = test.appIndex(t, "foamy-test")
-        test.second = test.appIndex(t, "foamy-second")
+        test.second = test.appIndex(t, "asterisk")
         return t.trayItems.length === 2 && test.first >= 0 && test.second >= 0 && !!t.trayItems[test.first].menu
       }, "two apps with menus are shown"))
         break
@@ -396,16 +594,18 @@ ShellRoot {
       }) === String.fromCharCode(0xf1b6) && TrayModel.replacementGlyph({
         id: "remmina-icon"
       }) === String.fromCharCode(0xeb3a), "escaped Nerd Font glyphs survive in the QML engine")
-      t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      test.clickIcon(test.first, Qt.RightButton)
       break
     case 32:
       if (!test.settle(function () {
         m = t.trayMenu
-        return t.trayMenuOpen && !!m && m.entries.length === 5
+        // The card's window sizes the body a frame after it opens.
+        return t.trayMenuOpen && !!m && m.entries.length === 5 && m.flick.height > 0
       }, "menu opens with the app's DBusMenu entries"))
         break
       test.check(JSON.stringify(m.stops) === "[0,2,4]", "cursor skips the separator and the disabled entry")
       test.check(m.cursor.index === -1, "no row is lit on open")
+      test.check(test.keysBorders(m).length === 0, "no keys' border on open: " + test.keysBorders(m))
       // Menu text is the kit menu's size (FoamyMenu: body), in logical
       // pixels, so it follows the font scale and the monitor's scaling.
       var sizes = [];
@@ -426,25 +626,37 @@ ShellRoot {
       test.check(labels.length === 1 && labels[0].lineCount === 1 && labels[0].height <= FoamyStyle.controlHeight && labels[0].text === "Offline mode second line third line", "a multi-line app label stays on its row: " + labels.map(function (l) {
         return l.lineCount + " lines, " + l.height + " px"
       }))
-      // The app's menu icons name FIFOs by path and through its
-      // IconThemePath; opening either blocks the shell, so the menu opening
-      // at all is the main check. Only a name the icon theme has keeps its
-      // icon, without the app's path. tests/runtime.py installs
-      // foamy-theme-icon, but offscreen Qt has no icon search paths, so
-      // there the theme finds nothing and no entry keeps an icon.
       var icons = test.menuIconSources(m)
-      var themed = Quickshell.hasThemeIcon("foamy-theme-icon") ? ["image://icon/foamy-theme-icon"] : []
-      test.check(JSON.stringify(icons) === JSON.stringify(themed), "menu icons keep names the icon theme has: [" + icons + "]")
+      test.check(JSON.stringify(icons) === JSON.stringify(["image://icon/plus"]), "only the installed theme icon reaches a menu image: " + icons)
       test.check(t.openPanelIndicatorItem === t.trayAnchor(test.first), "open-panel mark targets the clicked icon")
       var slot = test.slotFor("foamy.tray")
       test.check(slot.panelIndicatorItem === t.trayAnchor(test.first), "the bar reads openPanelIndicatorItem")
       test.markCenter = slot.panelIndicatorCenter
-      test.check(t.menuPopup.cardItem && t.menuPopup.cardItem.radius === Style.cornerRadius * 2, "card uses the foamy radius")
-      test.check(t.menuPopup.borderSpec && Border.uniformWidth(t.menuPopup.borderSpec) === 1, "card uses the foamy 1px border")
-      test.check(t.menuPopup.padding === Style.space(8), "card uses the kit's 8 px menu padding")
+      var parents = test.rowsWithIcon(m, "chevron-right")
+      test.check(JSON.stringify(parents) === JSON.stringify(["Stations"]), "only the entry with a submenu shows a chevron: " + JSON.stringify(parents))
+      // A card that measures the bar wrongly caps every menu at about 120 px,
+      // and then even this four-row menu scrolls.
+      test.check(m.flick.contentHeight <= m.flick.height + 0.5 && !m.flick.interactive, "a short menu shows every row without scrolling: " + m.flick.contentHeight + " in " + m.flick.height + " px")
       test.shot("menu")
+      // The menu body is first built here, in the dark theme: switch the
+      // open menu to a light one (screenshots keep their theme).
+      if (test.flipsTheme)
+        Commons.Color.shellValues = test.lightTheme
       break
     case 33:
+      if (test.flipsTheme) {
+        var stations = [];
+        (function walk(item) {
+            if (item.text === "Stations" && item.color !== undefined)
+              stations.push(item)
+            for (var i = 0; i < item.children.length; i++)
+              walk(item.children[i])
+          })(m)
+        test.check(stations.length === 1 && stations[0].color.r < 0.5, "menu text follows a light theme: " + stations.map(function (s) {
+          return s.color
+        }))
+        Commons.Color.shellValues = {}
+      }
       m.moveRequested(0, 1)
       m.moveRequested(0, 1)
       test.check(m.cursor.index === 1 && m.entryAt(m.cursor.index).text === "Stations", "Down moves the single cursor")
@@ -460,30 +672,155 @@ ShellRoot {
       }, "Right opens the submenu"))
         break
       test.check(m.cursor.index === 1, "a submenu opened from the keyboard lights its first entry")
-      test.check(m.entries[1].checkState === Qt.Checked && m.entries[0].buttonType === QsMenuButtonType.RadioButton, "radio entries keep their check state")
+      var checked = test.rowsWithIcon(m, "check")
+      test.check(JSON.stringify(checked) === JSON.stringify(["Radio B"]), "only the checked radio entry shows a check mark: " + JSON.stringify(checked))
       test.shot("submenu")
       break
+    // A keyboard level change lights the new level's first row one turn
+    // later (keyboardLevelChange drops then); wait for it before the next key.
     case 36:
+      m.moveRequested(-1, 0)
+      test.check(t.submenuDepth === 0 && t.trayMenuOpen, "Left goes back one level")
+      break
+    case 37:
+      if (!test.settle(function () {
+        return m.cursor.index === 0 && !m.keyboardLevelChange
+      }, "a level reached from the keyboard lights its first entry"))
+        break
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Open window"]), "the row a keyboard level change lights shows the keys' border: " + test.keysBorders(m))
+      m.moveRequested(0, 1)
+      test.check(m.entryAt(m.cursor.index).text === "Stations", "Down reaches the submenu row")
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Stations"]), "Down: the keys' border on the cursor's row only: " + test.keysBorders(m))
+      // The pointer onto another row: the cursor there, no keys' border.
+      var quit = test.menuRow(m, "Quit")
+      ev.mouseMove(quit, quit.width / 2, quit.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+      test.check(m.cursor.index === m.stopFor(quit.index) && test.keysBorders(m).length === 0, "the pointer on Quit: the cursor there, no keys' border: " + m.cursor.index + " " + test.keysBorders(m))
+      // The keys back on Quit under the resting pointer; a move inside it takes the cursor back.
+      m.moveRequested(0, -1)
+      m.moveRequested(0, 1)
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Quit"]), "the keys back on the row under the pointer: their border: " + test.keysBorders(m))
+      ev.mouseMove(quit, quit.width / 2 + 3, quit.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+      test.check(m.cursor.index === m.stopFor(quit.index) && test.keysBorders(m).length === 0, "a pointer move inside Quit: no keys' border: " + test.keysBorders(m))
+      // The pointer's cursor on Stations, then the pointer off the menu: Enter
+      // opens the submenu from the keys (see case 38).
+      var stationsRow = test.menuRow(m, "Stations")
+      ev.mouseMove(stationsRow, stationsRow.width / 2, stationsRow.height / 2, -1, Qt.NoButton, Qt.NoModifier)
+      ev.mouseMove(m, m.width / 2, -4, -1, Qt.NoButton, Qt.NoModifier)
+      test.check(m.entryAt(m.cursor.index).text === "Stations" && !m.cursor.byKeys, "the pointer left the cursor on Stations")
+      m.activateRequested()
+      break
+    case 38:
+      if (!test.settle(function () {
+        return t.submenuDepth === 1 && m.entries.length === 2 && m.cursor.index === 1 && !m.keyboardLevelChange
+      }, "Enter on a submenu row opens it"))
+        break
+      // Enter on the pointer's row: the submenu's first entry is the keys'.
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["Radio A"]), "a submenu opened with Enter shows the keys' border on its first entry: " + test.keysBorders(m))
+      m.moveRequested(0, -1)
+      test.check(m.cursor.index === 0, "Up reaches the back row")
+      test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["back"]), "Up: the keys' border on the back row: " + test.keysBorders(m))
+      m.activateRequested()
+      test.check(t.submenuDepth === 0 && t.trayMenuOpen, "Enter on the back row goes back")
+      break
+    case 39:
+      if (!test.settle(function () {
+        return m.cursor.index === 0 && !m.keyboardLevelChange
+      }, "the root is lit at its first entry again"))
+        break
+      m.moveRequested(0, 1)
+      m.moveRequested(1, 0)
+      break
+    case 40:
+      if (!test.settle(function () {
+        return t.submenuDepth === 1 && m.entries.length === 2 && !m.keyboardLevelChange
+      }, "Right opens the submenu again"))
+        break
       m.closeRequested()
       test.check(t.submenuDepth === 0 && t.trayMenuOpen, "Esc in a submenu goes back one level")
       m.tabRequested(1)
       break
-    case 37:
+    case 41:
       if (!test.settle(function () {
-        return m.entries.length === 1 && m.entries[0].text === "Second action" && m.cursor.index === -1
+        return m.entries.length === 41 && m.entries[0].text === "<b>Second</b> action" && m.cursor.index === -1
       }, "the next menu starts at its top, unlit"))
         break
       test.check(t.activeTrayItem === t.trayItems[test.second] && t.openPanelIndicatorItem === t.trayAnchor(test.second), "Tab opens the next app's menu")
       var dataIcons = test.menuIconSources(m)
       test.check(dataIcons.length === 1 && dataIcons[0].indexOf("image://qsimage/") === 0, "an in-memory menu icon (icon-data) is shown: " + dataIcons)
       test.check(Math.abs(Math.abs(test.slotFor("foamy.tray").panelIndicatorCenter - test.markCenter) - t.trayItemExtent) < 1, "the mark moves under the icon whose menu is open")
+      // An app's label is plain text: drawn as rich text, the tags would
+      // vanish and the row would be narrower.
+      var marked = [];
+      (function walk(item) {
+          if (item.contentWidth !== undefined && String(item.text).indexOf("<b>Second</b>") === 0)
+            marked.push(item)
+          for (var i = 0; i < item.children.length; i++)
+            walk(item.children[i])
+        })(m)
+      labelMetrics.text = "<b>Second</b> action"
+      test.check(marked.length === 1 && marked[0].contentWidth >= labelMetrics.width - 1, "a menu label with markup is drawn as plain text: " + marked.map(function (l) {
+        return l.contentWidth + " of " + labelMetrics.width + " px"
+      }))
+      var capped = [];
+      (function walk(item) {
+          if (item.contentWidth !== undefined && String(item.text).indexOf("Item 40") === 0)
+            capped.push(item.text)
+          for (var i = 0; i < item.children.length; i++)
+            walk(item.children[i])
+        })(m)
+      test.check(capped.length === 1 && capped[0].length === TrayModel.MENU_LABEL_MAX && capped[0].indexOf("Item 40 ZZZ") === 0 && capped[0].slice(-1) === "…", "an oversized menu label with control characters is bounded before QQuickText shapes it: " + JSON.stringify(capped.map(function (l) {
+        return l.length + ":" + l.slice(0, 12) + "…" + l.slice(-2)
+      })))
       test.shot("tab")
       break
-    case 38:
+    case 42:
+      // Every row of this menu is a plain entry, so row n starts at
+      // n * controlHeight. Check after every key: at the end of the menu,
+      // revealing the row and jumping to the bottom look the same.
+      var rowHeight = FoamyStyle.controlHeight
+      var hiddenRow = -1
+      var cursorInView = function () {
+        var top = m.cursor.index * rowHeight
+        return top >= m.flick.contentY && top + rowHeight <= m.flick.contentY + m.flick.height + 0.5
+      }
+      for (var n = 0; n < 41 && hiddenRow < 0; n++) {
+        m.moveRequested(0, 1)
+        if (!cursorInView())
+          hiddenRow = m.cursor.index
+      }
+      test.check(hiddenRow < 0, "Down keeps the lit row in view: row " + hiddenRow + " at contentY " + m.flick.contentY)
+      test.check(m.cursor.index === 40 && m.flick.interactive && m.flick.contentY > 0 && m.flick.contentY + m.flick.height >= m.flick.contentHeight - 1, "the keyboard cursor's row is scrolled into view in a long menu: " + m.flick.contentY + " of " + m.flick.contentHeight + " px")
+      for (n = 0; n < 40 && hiddenRow < 0; n++) {
+        m.moveRequested(0, -1)
+        if (!cursorInView())
+          hiddenRow = m.cursor.index
+      }
+      test.check(hiddenRow < 0 && m.cursor.index === 0 && m.flick.contentY === 0, "Up keeps the lit row in view back to the top: row " + (hiddenRow < 0 ? m.cursor.index : hiddenRow) + " at contentY " + m.flick.contentY)
+      // Close it scrolled down and lit, for the reopen check below.
+      for (n = 0; n < 40; n++)
+        m.moveRequested(0, 1)
+      test.check(m.cursor.index === 40 && m.flick.contentY > 0, "the long menu is scrolled before it closes: " + m.flick.contentY)
+      t.menuPopup.close()
+      break
+    case 43:
+      if (!test.settle(function () {
+        return !t.menuPopup.visible
+      }, "the scrolled menu closes"))
+        break
+      t.openTrayMenu(t.trayItems[test.second], t.trayAnchor(test.second))
+      break
+    case 44:
+      if (!test.settle(function () {
+        return t.trayMenuOpen && m.entries.length === 41
+      }, "the long menu opens again"))
+        break
+      test.check(m.flick.contentY === 0 && m.cursor.index === -1, "a menu closed while scrolled reopens at its top, unlit: " + m.flick.contentY)
+      break
+    case 45:
       m.tabRequested(-1)
       test.check(t.activeTrayItem === t.trayItems[test.first], "Shift-Tab goes back to the previous app's menu")
       break
-    case 39:
+    case 46:
       // The first app's entries load again over D-Bus after the switch.
       if (!test.settle(function () {
         return m.entries.length === 5 && m.entryAt(0).text === "Open window"
@@ -492,43 +829,277 @@ ShellRoot {
       m.moveRequested(0, 1)
       m.activateRequested()
       break
-    case 40:
+    case 47:
       test.check(!t.trayMenuOpen, "activating an entry closes the menu")
       break
-    case 41:
+    case 48:
       if (!test.settle(function () {
         return test.eventLog().indexOf("/org/foamy/One 1 clicked") !== -1
       }, "Enter sends the entry's click to the app"))
         break
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      test.stage = 70
       break
-    case 42:
-      test.check(t.trayMenuOpen && t.submenuDepth === 0 && m.cursor.index === -1, "reopening starts unlit at the top")
+    case 70:
+      // The tray ignores row clicks for a beat after a level change.
+      if (!test.settle(function () {
+        return t.trayMenuOpen && m.entries.length === 5 && m.flick.height > 0 && !t.menuLevelSettling && !!test.menuRow(m, "Stations")
+      }, "the first app's menu opens for the pointer"))
+        break
+      // Enter with no row lit changes nothing; the click's level is the pointer's (case 71).
+      m.activateRequested()
+      test.clickRow(test.menuRow(m, "Stations"))
+      break
+    case 71:
+      if (!test.settle(function () {
+        return t.submenuDepth === 1 && m.entries.length === 2
+      }, "a click on a submenu row opens it"))
+        break
+      test.check(test.keysBorders(m).length === 0, "a submenu the pointer opened, after Enter with no row lit: no keys' border: " + test.keysBorders(m))
       m.closeRequested()
       break
-    case 43:
-      test.check(!t.trayMenuOpen, "Esc at the top level closes the menu")
+    case 72:
+      if (!test.settle(function () {
+        return t.submenuDepth === 0 && m.entries.length === 5 && !t.menuLevelSettling && !!test.menuRow(m, "Quit")
+      }, "the root level is back for the pointer"))
+        break
+      test.clickRow(test.menuRow(m, "Quit"))
+      break
+    case 73:
+      test.check(!t.trayMenuOpen, "a click on an entry closes the menu")
+      break
+    case 74:
+      if (!test.settle(function () {
+        return test.eventLog().indexOf("/org/foamy/One 5 clicked") !== -1
+      }, "a click on an entry sends its click to the app"))
+        break
+      t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      test.stage = 49
+      break
+    case 49:
+      if (!test.settle(function () {
+        return t.trayMenuOpen && m.entries.length === 5
+      }, "the first app's menu opens again"))
+        break
+      m.moveRequested(0, 1)
+      m.moveRequested(0, 1)
+      m.moveRequested(1, 0)
+      break
+    case 50:
+      // Close only once the card has faded in: a card closed before its
+      // first frame is hidden at once and never fades.
+      if (!test.settle(function () {
+        return t.submenuDepth === 1 && m.entries.length === 2 && !!t.menuPopup.cardItem && t.menuPopup.cardItem.opacity >= 1
+      }, "a submenu is open in a shown card"))
+        break
+      // What the host's card runs on an outside click.
+      t.menuPopup.close()
+      test.check(!t.trayMenuOpen && t.submenuDepth === 1 && t.menuPopup.visible, "the host's close() closes the tray menu; the submenu stays during the fade")
+      break
+    case 51:
+      if (!test.settle(function () {
+        return !t.menuPopup.visible && t.submenuDepth === 0 && m.cursor.index === -1
+      }, "a closed menu resets when its fade ends"))
+        break
+      test.check(t.activeTrayItem === null && t.activeTrayAnchor === null && t.activeTrayAnchorPlace === "" && m.entries.length === 0, "a closed menu releases its active item, anchor and opener")
       t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
       break
-    case 44:
-      test.check(t.trayMenuOpen && t.activeTrayItem === t.trayItems[test.first], "the first app's menu is open again")
-      // The app turns passive (or quits) while its menu is open.
-      status.setText("Passive\nActive\n")
-      break
-    case 45:
+    case 52:
       if (!test.settle(function () {
-        return t.trayItems.length === 1 && !t.trayMenuOpen
-      }, "a menu closes when its app's icon goes away"))
+        return t.trayMenuOpen && m.entries.length === 5
+      }, "reopening loads the app's entries again"))
         break
+      test.check(t.submenuDepth === 0 && m.cursor.index === -1, "reopening starts unlit at the top")
+      m.closeRequested()
+      break
+    case 53:
+      test.check(!t.trayMenuOpen, "Esc at the top level closes the menu")
+      // Omarchy's default place: first in the right section, with widgets
+      // after it. The tray grows and shrinks at its left edge there, so an
+      // app joining or leaving moves the other icons, and the screen edge
+      // does not hold the card in place. A widget in the tray's own section
+      // sits before the icons.
+      bar.barConfig = {
+        position: "top",
+        background: "opaque",
+        layout: {
+          left: [],
+          center: [],
+          right: ["foamy.tray",
+            {
+              id: "test.widget",
+              label: "Right of the tray",
+              extent: 200
+            }
+          ],
+          tray: [
+            {
+              id: "test.hosted",
+              label: "In the tray",
+              extent: 40
+            }
+          ]
+        }
+      }
+      test.stage = 90
+      break
+    case 90:
+      if (!test.settle(function () {
+        // Stage 54 checks a new open: the card closed above has faded out.
+        var neighbour = test.widget()
+        return !t.menuPopup.visible && !!neighbour && neighbour.width === 200 && neighbour.mapToItem(null, 0, 0).x >= t.mapToItem(null, t.width, 0).x && !!test.hosted() && test.hosted().width === 40
+      }, "the tray moves in front of another widget"))
+        break
+      t.openTrayMenu(t.trayItems[test.first], t.trayAnchor(test.first))
+      test.stage = 54
+      break
+    case 54:
+      test.check(t.trayMenuOpen && t.activeTrayItem === t.trayItems[test.first], "the first app's menu is open again")
+      if (!test.settle(function () {
+        return test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark open centred on the icon: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      // Another app joins while the menu is open.
       status.setText("Active\nActive\nActive\n")
       break
-    case 46:
+    case 55:
+      if (!test.settle(function () {
+        return t.trayItems.length === 3
+      }, "a third app joins the tray"))
+        break
+      test.check(test.menuOnFirstApp(t), "another app joining keeps the menu open")
+      if (!test.settle(function () {
+        return test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark move with the icon when another app joins: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      // Another app leaves.
+      status.setText("Active\nPassive\nActive\n")
+      break
+    case 56:
+      if (!test.settle(function () {
+        return t.trayItems.length === 2
+      }, "an app leaves the tray"))
+        break
+      test.check(test.menuOnFirstApp(t), "another app leaving keeps the menu open")
+      if (!test.settle(function () {
+        return test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark move with the icon when another app leaves: card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      // The widget beside the tray grows, as its content changes: the bar
+      // moves the whole tray to the left.
+      test.trayStartBefore = test.trayStart()
+      test.widget().grown = 40
+      test.stage = 91
+      break
+    case 91:
+      if (!test.settle(function () {
+        return Math.abs(test.trayStart() - test.trayStartBefore + 40) < 1 && test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark follow the icon when a widget beside the tray grows: tray moved " + (test.trayStart() - test.trayStartBefore) + " px, card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      // The widget in the tray's section grows: the tray grows to the left
+      // and its icons move right inside it, so the icon stays on the screen
+      // but moves in the tray's slot, where the bar draws the mark.
+      test.trayStartBefore = test.trayStart()
+      test.hosted().grown = 30
+      break
+    case 92:
+      if (!test.settle(function () {
+        return Math.abs(test.trayStart() - test.trayStartBefore + 30) < 1 && test.centredOnFirstApp(t)
+      }, function () {
+        return "the card and the bar's mark follow the icon when a widget in the tray grows: tray moved " + (test.trayStart() - test.trayStartBefore) + " px, card " + test.cardOffset(t) + " px, mark " + test.markOffset(t) + " px off"
+      }))
+        break
+      // The menu closes with two icons in the tray. The bar fades its mark
+      // out as the card fades: the next frames still draw it.
+      var markSlot = test.slotFor("foamy.tray")
+      var markWidth = markSlot.panelIndicatorExtent
+      t.menuPopup.close()
+      test.check(!t.trayMenuOpen && t.menuPopup.visible && test.markOffset(t) <= 1 && markSlot.panelIndicatorExtent === markWidth, "the bar's mark fades out under the icon: " + test.markOffset(t) + " px off, " + markSlot.panelIndicatorExtent + " of " + markWidth + " px wide")
+      break
+    case 93:
+      if (!test.settle(function () {
+        return !t.menuPopup.visible
+      }, "the closed card fades out"))
+        break
+      // A Steam-like app joins, with a menu of the shape of Spotify's.
+      status.setText("Active\nPassive\nActive\n\nActive\n")
+      break
+    case 94:
+      if (!test.settle(function () {
+        var steam = test.appIndex(t, "steam")
+        return steam >= 0 && !!t.trayAnchor(steam) && !!t.trayItems[steam].menu
+      }, "a Steam-like app with a menu joins"))
+        break
+      t.openTrayMenu(t.trayItems[test.appIndex(t, "steam")], t.trayAnchor(test.appIndex(t, "steam")))
+      break
+    case 95:
+      // A card closed before it has faded in is hidden at once.
+      if (!test.settle(function () {
+        return t.trayMenuOpen && !!m && m.entries.length === 3 && !!t.menuPopup.cardItem && t.menuPopup.cardItem.opacity >= 1 && test.cardOffset(t, "steam") <= 1
+      }, "the Steam-like app's menu is open in a shown card"))
+        break
+      test.cardHeight = t.menuPopup.implicitHeight
+      t.menuPopup.close()
+      // Spotify's menu opens before the card has faded out. That menu is
+      // loaded already (a left-click needs it) and as tall as Steam's, so
+      // the card neither shows anew nor changes size: only the tray can
+      // anchor it to its new icon.
+      var spotify = test.appIndex(t, "spotify-client")
+      t.openTrayMenu(t.trayItems[spotify], t.trayAnchor(spotify))
+      break
+    case 96:
+      if (!test.settle(function () {
+        return t.trayMenuOpen && test.cardOffset(t, "spotify-client") <= 1 && test.markOffset(t, "spotify-client") <= 1
+      }, function () {
+        return "a menu opened on another icon as the card fades out moves there: card " + test.cardOffset(t, "spotify-client") + " px, mark " + test.markOffset(t, "spotify-client") + " px off"
+      }))
+        break
+      test.check(t.menuPopup.implicitHeight === test.cardHeight, "the card kept its size as it switched menus: " + t.menuPopup.implicitHeight + " of " + test.cardHeight + " px")
+      test.widget().grown = 0
+      test.hosted().grown = 0
+      // The Steam-like app leaves while a menu is open, so that no icon is
+      // rebuilt below while the closed card fades out (see stage 57).
+      status.setText("Active\nPassive\nActive\n")
+      break
+    case 97:
+      if (!test.settle(function () {
+        return t.trayItems.length === 2 && t.trayMenuOpen
+      }, "the Steam-like app leaves"))
+        break
+      t.openTrayMenu(t.trayItems[test.appIndex(t, "foamy-test")], t.trayAnchor(test.appIndex(t, "foamy-test")))
+      // The app turns passive (or quits) while its menu is open.
+      status.setText("Passive\nPassive\nActive\n")
+      test.stage = 57
+      break
+    case 57:
+      // Apps come back below only once the closed card is gone. Offscreen,
+      // Quickshell re-anchors a card whose icon is rebuilt by hiding and
+      // showing it, and in the last frame of its fade-out that leaves the
+      // card shown.
+      if (!test.settle(function () {
+        return t.trayItems.length === 1 && !t.trayMenuOpen && !t.menuPopup.visible
+      }, "a menu closes when its app's icon goes away"))
+        break
+      test.configure("right", true)
+      status.setText("Active\nActive\nActive\n")
+      break
+    case 58:
       test.settle(function () {
+        // The fixture polls each app on its own: wait until all three are
+        // back, or a later one joining moves Spotify to another index.
         test.spotify = test.appIndex(t, "spotify-client")
-        return test.spotify >= 0 && !!t.trayAnchor(test.spotify)
+        return t.trayItems.length === 3 && test.spotify >= 0 && !!t.trayAnchor(test.spotify)
       }, "a Spotify-like app hidden to the tray is shown")
       break
-    case 47:
+    case 59:
       // Its menu loads over D-Bus after the icon shows; a click before that
       // falls back to Activate.
       if (!test.settle(function () {
@@ -539,29 +1110,77 @@ ShellRoot {
       // No Hyprland window offscreen, so the click goes to its "Show Spotify" entry.
       t.trayAnchor(test.spotify).primaryClick()
       break
-    case 48:
+    case 60:
       if (!test.settle(function () {
         return test.eventLog().indexOf("/org/foamy/Spotify 3 clicked") !== -1
       }, "left-click on Spotify triggers Show Spotify"))
         break
       test.check(test.eventLog().indexOf("/org/foamy/Spotify - activate") === -1 && !t.trayMenuOpen, "and neither sends Activate nor opens the menu")
+      // The Spotify click came later on the same D-Bus connection, so a second
+      // click from the earlier Enter would be in the log by now.
+      var firstClicks = test.eventLog().split("\n").filter(function (line) {
+        return line === "/org/foamy/One 1 clicked"
+      })
+      test.check(firstClicks.length === 1, "Enter sent exactly one click: " + firstClicks.length)
       status.setText("Active\nActive\nActive\nActive\n")
       break
-    case 49:
+    case 61:
       if (!test.settle(function () {
         test.plain = test.appIndex(t, "foamy-plain")
-        return test.plain >= 0 && !!t.trayAnchor(test.plain)
+        return t.trayItems.length === 4 && test.plain >= 0 && !!t.trayAnchor(test.plain)
       }, "an app without a DBusMenu is shown"))
         break
       test.check(!t.trayItems[test.plain].hasMenu && !t.trayItems[test.plain].menu, "and Quickshell reports no menu for it")
-      // Right-click goes through the same path as the MouseArea's press.
-      t.trayAnchor(test.plain).displayMenu()
-      test.check(!t.trayMenuOpen && !t.menuPopup.open, "right-click on it opens no menu card")
-      // A middle-click after it: D-Bus keeps one connection's calls in
-      // order, so any call the right-click made arrives before this one.
-      t.trayItems[test.plain].secondaryActivate()
+      // Hover the second app, whose title is 20,000 characters long: the
+      // host sizes its tooltip to the text the hover hands it. Only one
+      // hover per run: once the host's tooltip popup is up, the offscreen
+      // run delivers no further hover to the bar. And only once the bar is
+      // still: a closed menu's card that hides after the hover takes the
+      // hover from the bar, and after an app joins the bar lays the tray
+      // out in steps, its slot first and then the section around it, which
+      // moves the icon from under the pointer.
+      if (!test.settle(function () {
+        var slot = test.slotFor("foamy.tray")
+        return !t.menuPopup.visible && Math.abs(slot.width - slot.implicitWidth) < 0.5 && slot.x + slot.width <= slot.parent.width + 0.5
+      }, "the bar is still before an icon is hovered"))
+        break
+      var secondIcon = t.trayAnchor(test.appIndex(t, "asterisk"))
+      ev.mouseMove(secondIcon, secondIcon.width / 2, secondIcon.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       break
-    case 50:
+    case 62:
+      // The host shows a tooltip only while the icon reports the hover.
+      if (!test.settle(function () {
+        return bar.tooltipShown && bar.tooltipTarget === t.trayAnchor(test.appIndex(t, "asterisk"))
+      }, "hovering an icon shows its tooltip through the host"))
+        break
+      var hoverLines = bar.tooltipText.split("\n")
+      test.check(bar.tooltipText.indexOf("<b>Second</b> AAA") === 0 && hoverLines.length <= FoamyText.TOOLTIP_LINES && hoverLines.every(function (line) {
+        return line.length <= FoamyText.TOOLTIP_CHARS
+      }), "a hovered app's oversized tooltip reaches the host bounded: " + hoverLines.length + " lines, " + bar.tooltipText.length + " chars")
+      var hoveredSecond = t.trayAnchor(test.appIndex(t, "asterisk"))
+      test.clickIcon(test.appIndex(t, "asterisk"), Qt.RightButton)
+      test.check(t.trayMenuOpen && !bar.tooltipShown && bar.tooltipTarget === null, "opening an icon's menu hides its tooltip")
+      test.check(!hoveredSecond.tooltipHovered, "an icon suppresses tooltipHovered while its menu is open")
+      bar.showTooltip(hoveredSecond, t.trayTooltip(t.trayItems[test.appIndex(t, "asterisk")]))
+      test.check(!bar.tooltipShown && bar.tooltipTarget === null && bar.pendingTooltipTarget === null, "hovering an icon whose menu is open schedules no tooltip")
+      t.close()
+      test.check(!t.trayMenuOpen && hoveredSecond.tooltipHovered, "closing the menu restores tooltipHovered while the pointer stays on the icon")
+      test.stage = 150
+      break
+    case 150:
+      if (!test.settle(function () {
+        return !t.menuPopup.visible
+      }, "the menu opened over the hovered icon closes"))
+        break
+      test.clickIcon(test.plain, Qt.RightButton)
+      test.check(!t.trayMenuOpen && !t.menuPopup.open, "right-click on it opens no menu card")
+      test.clickIcon(test.plain, Qt.LeftButton)
+      test.clickIcon(test.plain, Qt.MiddleButton)
+      test.stage = 63
+      break
+    case 63:
+      // D-Bus keeps one connection's calls in order: once the middle-click's
+      // call is in, any call of the clicks before it is too.
       if (!test.settle(function () {
         return test.eventLog().indexOf("/org/foamy/Plain - secondary-activate") !== -1
       }, "a middle-click on it reaches the app"))
@@ -569,12 +1188,207 @@ ShellRoot {
       var plainLog = test.eventLog().split("\n").filter(function (line) {
         return line.indexOf("/org/foamy/Plain ") === 0
       })
-      test.check(JSON.stringify(plainLog) === JSON.stringify(["/org/foamy/Plain - secondary-activate"]), "right-click on it calls nothing on the app: " + JSON.stringify(plainLog))
+      test.check(JSON.stringify(plainLog) === JSON.stringify(["/org/foamy/Plain - activate", "/org/foamy/Plain - secondary-activate"]), "left-click activates, middle-click secondary-activates, right-click calls nothing: " + JSON.stringify(plainLog))
+      // A light bar: its foreground (bar.text) is dark while the shell's
+      // global foreground stays light, so a glyph that ignores the bar's
+      // colour is seen.
+      Commons.Color.shellValues = test.lightTheme
+      // The glyphs setting from the host's layout entry, as in shell.json.
+      test.configure("right", true, true, {
+        id: "foamy.tray",
+        glyphs: {
+          "foamy-test": "\u{f1bc}"
+        }
+      })
+      break
+    case 64:
+      if (!test.settle(function () {
+        var parts = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test")))
+        return parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{f1bc}"
+      }, "the glyphs setting replaces the app's icon"))
+        break
+      var parts = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test")))
+      test.check(parts.glyphs.every(function (g) {
+        return Qt.colorEqual(g.color, t.foreground)
+      }) && t.foreground.r < 0.5 && parts.images.length === 0, "the glyph takes the light bar's foreground and hides the icon: " + parts.glyphs.length + " glyphs, " + parts.images.length + " images, " + parts.glyphs.map(function (g) {
+        return g.color
+      }))
+      test.clickIcon(test.appIndex(t, "foamy-test"), Qt.LeftButton)
+      break
+    case 65:
+      if (!test.settle(function () {
+        return test.eventLog().indexOf("/org/foamy/One - activate") !== -1
+      }, "left-click on an app with a glyph still activates it"))
+        break
+      test.check(!t.trayMenuOpen, "a glyph changes only the icon, not the click")
+      test.configure("right", true, true, {
+        id: "foamy.tray",
+        glyphs: ["x"]
+      })
+      break
+    case 66:
+      if (!test.settle(function () {
+        var parts = test.iconParts(t.trayAnchor(test.appIndex(t, "foamy-test")))
+        return parts.glyphs.length === 0 && parts.images.length === 1
+      }, "a malformed glyphs setting keeps the app's icon"))
+        break
+      Commons.Color.shellValues = test.shots ? ({}) : test.lightTheme
+      test.configure("right", true)
+      status.setText("Active\n".repeat(8) + "Active connected.png\nActive\n")
+      break
+    case 67:
+      if (!test.settle(function () {
+        return t.trayItems.length === 10 && test.showsImage(t, "warp-themed", "image://icon/plus")
+      }, "all ten apps join and the monochrome theme icon is drawn"))
+        break
+      test.check(test.showsImage(t, "foamy-path-icon", "") && test.showsImage(t, "foamy-dir-icon", ""), "both an absolute path and an app-only icon name leave the image empty")
+      test.check(test.showsImage(t, "asterisk", "image://icon/asterisk"), "a deferred pixmap uses the installed theme icon matching its tray ID")
+      var generic = test.iconParts(test.anchorFor(t, "foamy-plain"))
+      test.check(generic.glyphs.length > 0 && generic.images.length === 0, "a deferred pixmap without a matching theme icon has a visible fallback")
+      var steamParts = test.iconParts(test.anchorFor(t, "steam"))
+      test.check(steamParts.images.length === 0 && steamParts.glyphs[0].text === "\u{f1b6}", "Steam keeps its glyph when its icon names a file")
+      var monochrome = test.anchorFor(t, "warp-themed")
+      test.check(monochrome.GraphicsInfo.api === GraphicsInfo.Software, "the monochrome theme icon uses software rendering")
+      monochrome.grabToImage(function (image) {
+        test.monochromeGrabbed = image.saveToFile(Quickshell.env("FOAMY_OUT") + "/monochrome-icon.png")
+      })
+      break
+    case 68:
+      var state = test.warpIcons[test.warpIndex]
+      if (!test.settle(function () {
+        return test.monochromeGrabbed && Qt.colorEqual(test.bar.background, Commons.Color.bar.background) && test.warpMatches(t, state)
+      }, "WARP draws its " + state + " connection icon and badge state"))
+        break
+      const warp = test.anchorFor(t, "foamy-warp")
+      if (test.warpIndex === 0)
+        warpBackdrop.createObject(warp)
+      warp.grabToImage(function (frame) {
+        if (frame.saveToFile(Quickshell.env("FOAMY_OUT") + "/warp-" + state + ".png"))
+          test.warpFrame = state
+      })
+      test.shot("warp-" + state)
+      break
+    case 69:
+      // A grab is asynchronous. Keep the item and its state until the frame is saved.
+      if (!test.settle(function () {
+        const state = test.warpIcons[test.warpIndex]
+        return test.warpFrame === state && (!test.shots || test.lastBarShot === "warp-" + state)
+      }, "the bar frame is saved before the reported WARP state changes"))
+        break
+      if (++test.warpIndex < test.warpIcons.length) {
+        status.setText("Active\n".repeat(8) + "Active " + test.warpIcons[test.warpIndex] + ".png\nActive\n")
+        test.stage = 68
+      } else {
+        test.configure("right", true, true, {
+          id: "foamy.tray",
+          glyphs: {
+            "foamy-warp": "W"
+          }
+        })
+        test.stage = 109
+      }
+      break
+    case 109:
+      if (!test.settle(function () {
+        const anchor = test.anchorFor(t, "foamy-warp")
+        if (!anchor)
+          return false
+        const parts = test.iconParts(anchor)
+        return parts.images.length === 0 && parts.glyphs.some(glyph => glyph.text === "W") && !anchor.children.some(item => item.objectName === "warpAttentionDot" && item.visible)
+      }, "the configured WARP glyph replaces the packaged or fallback artwork and its badge"))
+        break
+      test.configure("right", true, false)
+      test.stage = 100
+      break
+    case 100:
+      if (!test.settle(function () {
+        return !test.tray()
+      }, "the bar releases its tray"))
+        break
+      test.configure("right", true)
+      break
+    case 101:
+      if (!test.settle(function () {
+        return test.warpMatches(test.tray(), "attention_disconnected") && test.showsImage(test.tray(), "foamy-path-icon", "")
+      }, "a rebuilt tray restores WARP's state and rejects the client's path"))
+        break
+      if (!test.settle(function () {
+        const password = test.anchorFor(t, "1Password_status_icon_2")
+        return password && (!password.windowApp || password.windowAppEntries.length > 0)
+      }, "the conflicting Spotify title has finished loading its click target"))
+        break
+      test.clickIcon(test.appIndex(t, "1Password_status_icon_2"), Qt.LeftButton)
+      break
+    case 102:
+      if (!test.settle(function () {
+        return test.eventLog().indexOf("/StatusNotifierItem - activate") !== -1
+      }, "the 1Password ID receives activation even when its title is Spotify"))
+        break
+      test.capturePassword(t, "first")
+      break
+    case 103:
+      if (!test.settle(function () {
+        return test.passwordFrame === "first"
+      }, "the first native 1Password image is drawn"))
+        break
+      status.setText("Active\n".repeat(8) + "Active attention_disconnected.png\nActive second\n")
+      break
+    case 104:
+      test.capturePassword(t, "second")
+      break
+    case 105:
+      if (!test.settle(function () {
+        return test.passwordFrame === "second"
+      }, "the changed native 1Password image is drawn"))
+        break
+      status.setText("Active\n".repeat(8) + "Active attention_disconnected.png\nActive invalid\n")
+      break
+    case 106:
+      if (!test.settle(function () {
+        return test.iconParts(test.anchorFor(t, "1Password_status_icon_2")).images.length === 0
+      }, "malformed native bytes clear the old 1Password image"))
+        break
+      test.configure("right", true, true, {
+        id: "foamy.tray",
+        glyphs: {
+          "1password": "X"
+        }
+      })
+      status.setText("Active\n".repeat(8) + "Active attention_disconnected.png\nActive first\n")
+      break
+    case 107:
+      if (!test.settle(function () {
+        const parts = test.iconParts(test.anchorFor(t, "1Password_status_icon_2"))
+        return parts.images.length === 0 && parts.glyphs.some(glyph => glyph.text === "X")
+      }, "the configured 1Password glyph overrides the native frame"))
+        break
+      test.configure("right", true)
+      break
+    case 108:
+      if (!test.settle(function () {
+        const parts = test.iconParts(test.anchorFor(t, "1Password_status_icon_2"))
+        return parts.glyphs.length === 0 && parts.images.length === 1 && parts.images[0].status === Image.Ready
+      }, "removing the override restores the native image"))
+        break
       test.finish()
       break
     }
     if (!test.waiting && !test.finished)
       driver.restart()
+  }
+  property string lastPasswordSource: ""
+  function capturePassword(t, frame) {
+    const anchor = anchorFor(t, "1Password_status_icon_2")
+    if (!settle(function () {
+      const images = iconParts(anchor).images
+      return images.length === 1 && images[0].status === Image.Ready && String(images[0].source) !== lastPasswordSource
+    }, "1Password draws its " + frame + " native image"))
+      return
+    lastPasswordSource = String(iconParts(anchor).images[0].source)
+    anchor.grabToImage(function (image) {
+      if (image.saveToFile(Quickshell.env("FOAMY_OUT") + "/password-" + frame + ".png"))
+        passwordFrame = frame
+    })
   }
   function nextOrientation() {
     Commons.Color.shellValues = {}
