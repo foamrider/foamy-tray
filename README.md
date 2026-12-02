@@ -32,8 +32,9 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   the tray, uses its **Show Spotify** menu entry. These apps are recognised by their tray item id or title (never
   by the tooltip, which apps change freely); other apps keep their default click behaviour.
 - Symbolic icons follow the bar foreground. For Cloudflare WARP, the tray
-  shows the Cloudflare logo. A minus below the cloud marks a disconnected
-  client. An urgent-colour dot marks a notification.
+  draws the connected or disconnected tray image from the installed WARP
+  package. An urgent-colour dot marks a notification. If its packaged artwork
+  is unavailable, the Cloudflare glyph shows a minus when disconnected.
 - The tray accepts installed theme names and Quickshell's in-memory image
   data. Files named by an app and names found only in its own icon directory
   leave an empty, clickable slot. Quickshell 0.3.2 also exposes deferred
@@ -102,9 +103,9 @@ omarchy plugin validate .
 `tests/runtime.py` loads the host's real bar from the installed Omarchy 4.5
 shell (`/usr/share/omarchy/shell`; set `FOAMY_HOST_45` to use another tree)
 offscreen, in temporary HOME and XDG directories, with the bar's window
-swapped for an offscreen one. Nine synthetic
+swapped for an offscreen one. Ten synthetic
 apps on the harness's private D-Bus session provide tray items and
-menus (five have none), so the desktop's own tray is never seen or touched, and no host script
+menus (six have none), so the desktop's own tray is never seen or touched, and no host script
 runs. The test exercises all four bar positions, tray-section layout and
 dragging, mouse actions, tooltips, glyph settings, keyboard navigation,
 scrolling, and popup anchoring as apps and neighbouring widgets change.

@@ -1,4 +1,4 @@
-"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, five without.
+"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, six without.
 
 Runs only on the private bus that tests/runtime.py gets from the foamy-kit
 harness; it refuses to start on any other bus.
@@ -10,7 +10,7 @@ NeedsAttention), line 2 the second app's, line 3 a Spotify-like app's that
 hides to the tray, line 4 an app without a DBusMenu, line 5 a Steam-like app
 that the tray draws as a glyph, line 6 an app whose tray icon names a file by
 its path, line 7 an app whose tray icon is a file in its own icon directory,
-line 8 WARP with a theme icon, and line 9 WARP. WARP's line accepts the
+line 8 WARP with a theme icon, line 9 WARP, and line 10 1Password. WARP's line accepts the
 current icon basename after the status. Menu and item actions go to the events file.
 """
 

@@ -402,6 +402,7 @@ BarWidget {
   component TrayIcon: Item {
     id: trayIconRoot
     required property string icon
+    readonly property bool failed: trayIconImage.status === Image.Error
     property bool monochrome: false
     readonly property bool recolor: monochrome || TrayModel.iconIsSymbolic(icon)
     readonly property bool recolorWithEffect: recolor && GraphicsInfo.api !== GraphicsInfo.Software
@@ -439,10 +440,10 @@ BarWidget {
     // Special cases are matched by the item's id or title (TrayModel.js),
     // never by its tooltip.
     readonly property string replacementGlyph: TrayModel.replacementGlyph(modelData, root.setting("glyphs", null))
-    readonly property string iconSource: replacementGlyph || warpState ? "" : TrayModel.iconSource(modelData.icon, function (name) {
+    readonly property string iconSource: replacementGlyph ? "" : TrayModel.warpArtwork(warpState) || TrayModel.iconSource(modelData.icon, function (name) {
       return Quickshell.hasThemeIcon(name)
     }, modelData.id)
-    readonly property string displayGlyph: replacementGlyph || (iconSource ? "" : TrayModel.fallbackGlyph(modelData))
+    readonly property string displayGlyph: replacementGlyph || (iconSource && !(warpState && trayImage.failed) ? "" : TrayModel.fallbackGlyph(modelData))
     readonly property bool primaryClickOpensMenu: TrayModel.primaryClickOpensMenu(modelData)
     // Apps that hide to the tray and ignore Activate (Spotify).
     readonly property var windowApp: TrayModel.windowApp(modelData)
@@ -470,6 +471,7 @@ BarWidget {
     }
 
     TrayIcon {
+      id: trayImage
       anchors.centerIn: parent
       visible: trayItemRoot.displayGlyph === ""
       width: Style.space(12)
@@ -501,7 +503,7 @@ BarWidget {
       height: Style.space(2)
       radius: height / 2
       color: itemGlyph.color
-      visible: !trayItemRoot.replacementGlyph && trayItemRoot.warpState.endsWith("disconnected")
+      visible: trayImage.failed && !trayItemRoot.replacementGlyph && trayItemRoot.warpState.endsWith("disconnected")
     }
 
     Rectangle {

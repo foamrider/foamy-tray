@@ -10,6 +10,7 @@
 // tray_manager) registers a random Id with the Title "warp-taskbar", and
 // Chromium apps use "chrome_status_icon_1" with the app name as Title.
 var APPS = {
+  onepassword: ["1password"],
   steam: ["steam"],
   remmina: ["remmina", "org.remmina.remmina"],
   chatgpt: ["chatgpt", "openai"],
@@ -126,15 +127,17 @@ function replacementGlyph(item, glyphs) {
 // Choose a mark only when the tray has no safe image to draw. 1Password's
 // Electron item can have an empty title and an ID like 1Password_status_icon_1.
 function fallbackGlyph(item) {
-  if (nameMatches(item.id, "1password") || nameMatches(item.title, "1password")) return "\u{f0881}"
-  if (appKind(item) === "warp") return "\u{e792}"
-  return String(item.icon || "").startsWith("image://qspixmap/") ? "\u{f2d0}" : ""
+  var kind = appKind(item)
+  if (kind === "onepassword") return "\u{f0881}"
+  if (kind === "warp") return "\u{e792}"
+  return String(item && item.icon || "").startsWith("image://qspixmap/") ? "\u{f2d0}" : ""
 }
 
 // WARP advertises Activate, but its useful tray surface is the menu. Apps
-// drawn with a glyph and menu-only items open their menu on left-click too.
+// with menu shortcuts open their menu too. 1Password keeps normal activation.
 function primaryClickOpensMenu(item) {
-  return !!item && (appKind(item) !== "" || item.onlyMenu === true)
+  var kind = appKind(item)
+  return !!item && (item.onlyMenu === true || (kind !== "" && kind !== "onepassword"))
 }
 
 // The WARP client reports its state as an absolute PNG name. Treat only
@@ -152,6 +155,15 @@ function warpState(item) {
   case "attention_disconnected.png": return "attention_disconnected"
   default: return ""
   }
+}
+
+// WARP's package owns these two PNGs. The tray item selects a state, never a
+// filename. Attention uses the same connection artwork with a separate dot.
+function warpArtwork(state) {
+  var dir = "file:///usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/"
+  if (state === "connected" || state === "attention") return dir + "connected.png"
+  if (state === "disconnected" || state === "attention_disconnected") return dir + "disconnected.png"
+  return ""
 }
 
 // The bar tooltip text for a tray item: its tooltip title, else its Title
@@ -341,6 +353,7 @@ if (typeof module !== "undefined") {
     showWindowEntry: showWindowEntry,
     customGlyph: customGlyph,
     replacementGlyph: replacementGlyph,
+    fallbackGlyph: fallbackGlyph,
     primaryClickOpensMenu: primaryClickOpensMenu,
     warpState: warpState,
     tooltipText: tooltipText,

@@ -257,6 +257,11 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             "FOAMY_TRAY_STATUS": str(status),
             "FOAMY_TRAY_EVENTS": str(events),
             "FOAMY_TRAY_THEME": theme,
+            "FOAMY_TEST_WARP_PNGS": ",".join(
+                name
+                for name in ("connected.png", "disconnected.png")
+                if (Path("/usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs") / name).is_file()
+            ),
             # Qt offscreen has no filesystem icon theme. The installed Noto Sans
             # font supplies named icons through Qt's font icon engine.
             "QS_ICON_THEME": "Noto Sans",

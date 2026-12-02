@@ -59,6 +59,19 @@ test("special cases keep their glyphs and click behaviour", () => {
   assert.equal(Model.primaryClickOpensMenu({ id: "nm-applet", onlyMenu: false }), false)
 })
 
+test("a recognized tray ID selects the fallback, state and click action before the title", () => {
+  const icon = "image://icon//usr/lib/warp/icons/disconnected.png"
+  const vpn = { id: "cloudflare-warp", title: "1Password", icon }
+  const password = { id: "1Password_status_icon_1", title: "warp-taskbar", icon }
+  assert.equal(Model.fallbackGlyph(vpn), "\u{e792}")
+  assert.equal(Model.warpState(vpn), "disconnected")
+  assert.equal(Model.primaryClickOpensMenu(vpn), true)
+  assert.equal(Model.fallbackGlyph(password), "\u{f0881}")
+  assert.equal(Model.warpState(password), "")
+  assert.equal(Model.primaryClickOpensMenu(password), false)
+  assert.equal(Model.primaryClickOpensMenu({ ...password, onlyMenu: true }), true)
+})
+
 test("only WARP's known path basenames describe connection and attention", () => {
   for (const state of ["connected", "disconnected", "attention", "attention_disconnected"]) {
     const icon = "image://icon//usr/lib/warp/icons/" + state + ".png?path=/tmp/other"

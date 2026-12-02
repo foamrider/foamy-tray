@@ -288,9 +288,13 @@ ShellRoot {
     var offline = anchor.children.find(function (item) {
       return item.objectName === "warpOfflineMark"
     })
-    return !!offline && offline.visible === state.endsWith("disconnected") && !!dot && dot.visible === state.startsWith("attention") && parts.images.length === 0 && parts.glyphs.length > 0 && parts.glyphs.every(function (item) {
-      return item.text === "\u{e792}"
-    })
+    var filename = state.endsWith("disconnected") ? "disconnected.png" : "connected.png"
+    var packaged = Quickshell.env("FOAMY_TEST_WARP_PNGS").split(",").indexOf(filename) !== -1
+    if (!dot || dot.visible !== state.startsWith("attention"))
+      return false
+    if (packaged)
+      return parts.glyphs.length === 0 && test.showsImage(t, "foamy-warp", "file:///usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/" + filename)
+    return !!offline && offline.visible === state.endsWith("disconnected") && parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{e792}"
   }
   // Screenshots (tests/runtime.py --shots): the bar window and the menu card,
   // composed by the script at the card's anchor rect.
@@ -1243,7 +1247,7 @@ ShellRoot {
       var state = test.warpIcons[test.warpIndex]
       if (!test.settle(function () {
         return test.monochromeGrabbed && test.warpMatches(t, state)
-      }, "WARP draws its " + state + " connection glyph and badge state"))
+      }, "WARP draws its " + state + " connection icon and badge state"))
         break
       test.shot("warp-" + state)
       break
