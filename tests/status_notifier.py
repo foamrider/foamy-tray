@@ -325,7 +325,7 @@ items = [
         icon_name="foamy-dir-icon",
         icon_theme_path=str(CLIENT_ICONS),
     ),
-    Item("/StatusNotifierItem", PASSWORD_ID, "", 9, None),
+    Item("/StatusNotifierItem", PASSWORD_ID, "Spotify", 9, spotify_menu),
     Item("/org/foamy/Themed", "warp-themed", "warp-taskbar", 7, None, icon_name="plus"),
     Item(
         "/org/foamy/Warp",

@@ -11,6 +11,7 @@
 // Chromium apps use "chrome_status_icon_1" with the app name as Title.
 var APPS = {
   onepassword: ["1password"],
+  spotify: ["spotify"],
   steam: ["steam"],
   remmina: ["remmina", "org.remmina.remmina"],
   chatgpt: ["chatgpt", "openai"],
@@ -51,22 +52,10 @@ function appKind(item) {
 // (libayatana-appindicator items such as Spotify). Left-click brings the
 // window back: focus it when it is mapped, otherwise trigger the app's own
 // menu entry that shows it. Matched like APPS, by Id then Title.
-var WINDOW_APPS = {
-  spotify: { names: ["spotify"], windowClass: "spotify", showEntry: "show spotify" }
-}
+var SPOTIFY_WINDOW = { windowClass: "spotify", showEntry: "show spotify" }
 
 function windowApp(item) {
-  if (!item) return null
-  var fields = [item.id, item.title]
-  for (var f = 0; f < fields.length; f++) {
-    for (var kind in WINDOW_APPS) {
-      var app = WINDOW_APPS[kind]
-      for (var n = 0; n < app.names.length; n++) {
-        if (nameMatches(fields[f], app.names[n])) return app
-      }
-    }
-  }
-  return null
+  return appKind(item) === "spotify" ? SPOTIFY_WINDOW : null
 }
 
 // The app's window among `windows` ({ wmClass, address, focusOrder }): the
@@ -135,7 +124,7 @@ function fallbackGlyph(item) {
 // with menu shortcuts open their menu too. 1Password keeps normal activation.
 function primaryClickOpensMenu(item) {
   var kind = appKind(item)
-  return !!item && (item.onlyMenu === true || (kind !== "" && kind !== "onepassword"))
+  return !!item && (item.onlyMenu === true || (kind !== "" && kind !== "onepassword" && kind !== "spotify"))
 }
 
 // The WARP client reports its state as an absolute PNG name. Treat only

@@ -1276,12 +1276,17 @@ ShellRoot {
         return test.warpMatches(test.tray(), "attention_disconnected") && test.showsImage(test.tray(), "foamy-path-icon", "")
       }, "a rebuilt tray restores WARP's state and rejects the client's path"))
         break
+      if (!test.settle(function () {
+        const password = test.anchorFor(t, "1Password_status_icon_1")
+        return password && (!password.windowApp || password.windowAppEntries.length > 0)
+      }, "the conflicting Spotify title has finished loading its click target"))
+        break
       test.clickIcon(test.appIndex(t, "1Password_status_icon_1"), Qt.LeftButton)
       break
     case 102:
       if (!test.settle(function () {
         return test.eventLog().indexOf("/StatusNotifierItem - activate") !== -1
-      }, "1Password receives ordinary activation"))
+      }, "the 1Password ID receives activation even when its title is Spotify"))
         break
       test.capturePassword(t, "first")
       break

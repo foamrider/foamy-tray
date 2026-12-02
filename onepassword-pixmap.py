@@ -34,8 +34,18 @@ def native_frames(bus):
         if len(entry) > 100 or not REGISTRATION.fullmatch(entry):
             continue
         # Pin both property reads to the same connection across an app restart.
-        candidate = bus.get_name_owner(entry.split("/", 1)[0])
-        if prop(bus, candidate, ITEM_PATH, SNI, "Id") == ITEM_ID:
+        try:
+            candidate = bus.get_name_owner(entry.split("/", 1)[0])
+            item_id = prop(bus, candidate, ITEM_PATH, SNI, "Id")
+        except dbus.DBusException as error:
+            # The watcher can still list an app that has just disconnected.
+            if error.get_dbus_name() in (
+                "org.freedesktop.DBus.Error.NameHasNoOwner",
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+            ):
+                continue
+            raise
+        if item_id == ITEM_ID:
             if owner is not None:
                 raise ValueError("ambiguous tray ID")
             owner = candidate

@@ -26,6 +26,7 @@ run node tests/i18n.test.js
 if ((ci || fast)); then
   skip "tests/runtime.py: offscreen Quickshell with the host bar"
 else
+  run python3 -I tests/onepassword-pixmap.py
   run python3 -I tests/runtime.py
 fi
 exit $status

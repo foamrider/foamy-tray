@@ -33,7 +33,7 @@ test("falls back to the title when the id is random or generic", () => {
 })
 
 test("never matches on the tooltip", () => {
-  assert.equal(Model.appKind(spotify), "")
+  assert.equal(Model.appKind(spotify), "spotify")
   assert.equal(Model.appKind({ id: "qbittorrent", title: "qBittorrent", tooltipTitle: "Steam deck image" }), "")
   assert.equal(Model.replacementGlyph(spotify), "")
   assert.equal(Model.primaryClickOpensMenu(spotify), false)
@@ -66,6 +66,8 @@ test("a recognized tray ID selects the fallback, state and click action before t
   assert.equal(Model.fallbackGlyph(vpn), "\u{e792}")
   assert.equal(Model.warpState(vpn), "disconnected")
   assert.equal(Model.primaryClickOpensMenu(vpn), true)
+  assert.equal(Model.windowApp({ ...password, title: "Spotify" }), null)
+  assert.equal(Model.primaryClickOpensMenu({ ...spotify, title: "Steam" }), false)
   assert.equal(Model.fallbackGlyph(password), "")
   assert.equal(Model.warpState(password), "")
   assert.equal(Model.primaryClickOpensMenu(password), false)
