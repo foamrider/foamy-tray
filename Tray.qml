@@ -494,6 +494,19 @@ BarWidget {
       menu: trayItemRoot.windowApp ? trayItemRoot.modelData.menu : null
     }
 
+    // The software renderer draws both PNGs directly. Keep the white cloud
+    // and the disconnected icon's gray body readable on light or clear bars.
+    Rectangle {
+      anchors.fill: trayImage
+      anchors.margins: -Style.space(1)
+      radius: Style.space(3)
+      visible: trayItemRoot.warpState !== "" && trayImage.visible && GraphicsInfo.api === GraphicsInfo.Software
+      readonly property color surface: root.hostBar ? root.hostBar.background : Commons.Color.background
+      // Cap the backing at #2b2b2b (or a darker theme shade) so even the
+      // package's #797979 body has at least 3:1 contrast.
+      color: Qt.hsva(surface.hsvHue, surface.hsvSaturation, Math.min(surface.hsvValue, 0.17), 1)
+    }
+
     TrayIcon {
       id: trayImage
       anchors.centerIn: parent

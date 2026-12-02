@@ -343,6 +343,7 @@ if (typeof module !== "undefined") {
     fallbackGlyph: fallbackGlyph,
     primaryClickOpensMenu: primaryClickOpensMenu,
     warpState: warpState,
+    warpArtwork: warpArtwork,
     tooltipText: tooltipText,
     iconSource: iconSource,
     iconIsSymbolic: iconIsSymbolic,

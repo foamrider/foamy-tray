@@ -42,6 +42,7 @@ ShellRoot {
   property string lastBarShot: ""
   property int warpIndex: 0
   readonly property var warpIcons: ["connected", "disconnected", "attention", "attention_disconnected"]
+  property string warpFrame: ""
   property bool monochromeGrabbed: false
   property string passwordFrame: ""
   readonly property string shots: Quickshell.env("FOAMY_TRAY_SHOTS") || ""
@@ -291,11 +292,11 @@ ShellRoot {
     })
     var filename = state.endsWith("disconnected") ? "disconnected.png" : "connected.png"
     var packaged = Quickshell.env("FOAMY_TEST_WARP_PNGS").split(",").indexOf(filename) !== -1
-    if (!dot || dot.visible !== state.startsWith("attention"))
+    if (!dot || dot.visible !== state.startsWith("attention") || !offline || offline.visible !== (!packaged && state.endsWith("disconnected")))
       return false
     if (packaged)
       return parts.glyphs.length === 0 && test.showsImage(t, "foamy-warp", "file:///usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/" + filename)
-    return !!offline && offline.visible === state.endsWith("disconnected") && parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{e792}"
+    return parts.images.length === 0 && parts.glyphs.length > 0 && parts.glyphs[0].text === "\u{e792}"
   }
   // Screenshots (tests/runtime.py --shots): the bar window and the menu card,
   // composed by the script at the card's anchor rect.
@@ -442,6 +443,16 @@ ShellRoot {
       "popups.border": "#404040"
     })
 
+  // An item grab excludes the bar behind it. Paint the fixture bar colour
+  // below the WARP delegate to measure the contrast as displayed.
+  Component {
+    id: warpBackdrop
+    Rectangle {
+      anchors.fill: parent
+      z: -1
+      color: test.bar.background
+    }
+  }
   TestEvent {
     id: ev
   }
@@ -1221,7 +1232,7 @@ ShellRoot {
         return parts.glyphs.length === 0 && parts.images.length === 1
       }, "a malformed glyphs setting keeps the app's icon"))
         break
-      Commons.Color.shellValues = {}
+      Commons.Color.shellValues = test.shots ? ({}) : test.lightTheme
       test.configure("right", true)
       status.setText("Active\n".repeat(8) + "Active connected.png\nActive\n")
       break
@@ -1245,24 +1256,49 @@ ShellRoot {
     case 68:
       var state = test.warpIcons[test.warpIndex]
       if (!test.settle(function () {
-        return test.monochromeGrabbed && test.warpMatches(t, state)
+        return test.monochromeGrabbed && Qt.colorEqual(test.bar.background, Commons.Color.bar.background) && test.warpMatches(t, state)
       }, "WARP draws its " + state + " connection icon and badge state"))
         break
+      const warp = test.anchorFor(t, "foamy-warp")
+      if (test.warpIndex === 0)
+        warpBackdrop.createObject(warp)
+      warp.grabToImage(function (frame) {
+        if (frame.saveToFile(Quickshell.env("FOAMY_OUT") + "/warp-" + state + ".png"))
+          test.warpFrame = state
+      })
       test.shot("warp-" + state)
       break
     case 69:
       // A grab is asynchronous. Keep the item and its state until the frame is saved.
-      if (test.shots && !test.settle(function () {
-        return test.lastBarShot === "warp-" + test.warpIcons[test.warpIndex]
+      if (!test.settle(function () {
+        const state = test.warpIcons[test.warpIndex]
+        return test.warpFrame === state && (!test.shots || test.lastBarShot === "warp-" + state)
       }, "the bar frame is saved before the reported WARP state changes"))
         break
       if (++test.warpIndex < test.warpIcons.length) {
         status.setText("Active\n".repeat(8) + "Active " + test.warpIcons[test.warpIndex] + ".png\nActive\n")
         test.stage = 68
       } else {
-        test.configure("right", true, false)
-        test.stage = 100
+        test.configure("right", true, true, {
+          id: "foamy.tray",
+          glyphs: {
+            "foamy-warp": "W"
+          }
+        })
+        test.stage = 109
       }
+      break
+    case 109:
+      if (!test.settle(function () {
+        const anchor = test.anchorFor(t, "foamy-warp")
+        if (!anchor)
+          return false
+        const parts = test.iconParts(anchor)
+        return parts.images.length === 0 && parts.glyphs.some(glyph => glyph.text === "W") && !anchor.children.some(item => item.objectName === "warpAttentionDot" && item.visible)
+      }, "the configured WARP glyph replaces the packaged or fallback artwork and its badge"))
+        break
+      test.configure("right", true, false)
+      test.stage = 100
       break
     case 100:
       if (!test.settle(function () {

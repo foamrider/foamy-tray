@@ -85,6 +85,14 @@ test("only WARP's known path basenames describe connection and attention", () =>
     assert.equal(Model.warpState({ ...warp, icon }), "")
 })
 
+test("WARP state selects only the two package-owned images", () => {
+  const root = "file:///usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/"
+  for (const [state, filename] of [["connected", "connected.png"], ["attention", "connected.png"],
+    ["disconnected", "disconnected.png"], ["attention_disconnected", "disconnected.png"]])
+    assert.equal(Model.warpArtwork(state), root + filename)
+  for (const state of ["", "/tmp/connected.png", "unknown"]) assert.equal(Model.warpArtwork(state), "")
+})
+
 const rows = [
   { text: "Steam", hasChildren: true },
   { isSeparator: true },

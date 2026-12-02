@@ -33,7 +33,9 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   by the tooltip, which apps change freely); other apps keep their default click behaviour.
 - Symbolic icons follow the bar foreground. For Cloudflare WARP, the tray
   draws the connected or disconnected tray image from the installed WARP
-  package. An urgent-colour dot marks a notification. If its packaged artwork
+  package. With software rendering, a small dark surface keeps the original
+  white cloud and gray disconnected artwork readable on light bars. An
+  urgent-colour dot marks a notification. If its packaged artwork
   is unavailable, the Cloudflare glyph shows a minus when disconnected.
 - The tray accepts installed theme names and Quickshell's in-memory image
   data. Files named by an app and names found only in its own icon directory

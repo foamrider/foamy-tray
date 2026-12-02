@@ -141,8 +141,8 @@ def _unfilter_png_byte(filt, raw_byte, left, up, up_left):
     return raw_byte
 
 
-def icon_pixels(path):
-    """Count visible pixels and sample the centre RGBA pixel of a Qt icon grab."""
+def icon_pixels(path, sample=(0.5, 0.5)):
+    """Count visible pixels and sample a relative position in a Qt icon grab."""
     data = Path(path).read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"{path}: not a PNG")
@@ -171,8 +171,8 @@ def icon_pixels(path):
             left = cur[x - channels] if x >= channels else 0
             up_left = prev[x - channels] if x >= channels else 0
             cur[x] = _unfilter_png_byte(filt, cur[x], left, prev[x], up_left)
-        if row_index == height // 2:
-            i = (width // 2) * channels
+        if row_index == int(height * sample[1]):
+            i = int(width * sample[0]) * channels
             centre = tuple(cur[i : i + channels]) + (() if channels == 4 else (255,))
         visible += width if channels == 3 else sum(1 for a in range(3, stride, 4) if cur[a] > 0)
         prev = cur
@@ -191,6 +191,25 @@ def rendered_icon_problems(out_dir):
         # Qt composites premultiplied pixels. Unpremultiplication can round RGB by one.
         if any(abs(a - b) > 1 for a, b in zip(actual, expected, strict=True)):
             problems.append(f"native 1Password {frame} centre pixel {actual}, expected {expected}")
+    return problems
+
+
+def warp_contrast_problems(out_dir, package_icons):
+    def luminance(pixel):
+        rgb = [v / 255 for v in pixel[:3]]
+        linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return sum(c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+
+    problems = []
+    for name in package_icons:
+        path = Path(out_dir) / f"warp-{name}"
+        _, cloud = icon_pixels(path)
+        # Sample the centre of the packaged cloud and the surface just above it.
+        _, near = icon_pixels(path, (0.5, 0.33))
+        low, high = sorted((luminance(cloud), luminance(near)))
+        ratio = (high + 0.05) / (low + 0.05)
+        if ratio < 3:
+            problems.append(f"WARP {name} cloud contrast {ratio:.2f}:1 (expected at least 3:1)")
     return problems
 
 
@@ -303,7 +322,11 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             os.killpg(fixture.pid, signal.SIGTERM)
             fixture.wait(timeout=5)
     host_commands = run.host_commands()
-    render_problems = rendered_icon_problems(run.out) if "FOAMY DONE" in run.log else []
+    render_problems = []
+    if "FOAMY DONE" in run.log:
+        render_problems = rendered_icon_problems(run.out)
+        package_icons = run.env["FOAMY_TEST_WARP_PNGS"].split(",")
+        render_problems.extend(warp_contrast_problems(run.out, filter(None, package_icons)))
     run.ok = (
         "FOAMY DONE" in run.log
         and "FOAMY FAIL" not in run.log
