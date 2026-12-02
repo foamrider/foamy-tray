@@ -48,18 +48,19 @@ class DiscoveryTest(unittest.TestCase):
             ("owner", "NameHasNoOwner", False),
             ("id", "ServiceUnknown", False),
             ("id", "UnknownObject", True),
+            ("id", "UnknownMethod", True),
             ("id", "NoReply", False),
             ("id", "NoReply", True),
         ):
             with self.subTest(when=when, error=error, live=live):
                 bus = Mock()
                 failure = dbus.DBusException(name="org.freedesktop.DBus.Error." + error)
-                bus.get_name_owner.side_effect = [":1.0", ":1.1", failure if when == "owner" else ":1.2"]
+                bus.get_name_owner.side_effect = [":1.0", failure if when == "owner" else ":1.2", ":1.1"]
                 bus.name_has_owner.return_value = live
-                replies = [dbus.Array(names, signature="s"), ITEM + "2"]
+                replies = [dbus.Array(names, signature="s")]
                 if when == "id":
                     replies.append(failure)
-                bus.call_blocking.side_effect = [*replies, b"frame"]
+                bus.call_blocking.side_effect = [*replies, ITEM + "2", b"frame"]
                 if error == "NoReply" and live:
                     with self.assertRaises(dbus.DBusException):
                         HELPER["native_frames"](bus, ITEM + "2")
