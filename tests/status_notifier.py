@@ -309,6 +309,7 @@ items = [
         icon_name="foamy-dir-icon",
         icon_theme_path=str(CLIENT_ICONS),
     ),
+    Item("/org/foamy/Password", "1Password_status_icon_1", "", 9, None),
     Item("/org/foamy/Themed", "warp-themed", "warp-taskbar", 7, None, icon_name="plus"),
     Item(
         "/org/foamy/Warp",

@@ -442,14 +442,7 @@ BarWidget {
     readonly property string iconSource: replacementGlyph || warpState ? "" : TrayModel.iconSource(modelData.icon, function (name) {
       return Quickshell.hasThemeIcon(name)
     }, modelData.id)
-    readonly property string displayGlyph: {
-      if (replacementGlyph)
-        return replacementGlyph
-      if (warpState)
-        return warpState === "connected" || warpState === "attention" ? "\u{f0c1}" : "\u{f127}"
-      // Keep an opaque pixmap-only item visible when its ID has no theme icon.
-      return !iconSource && String(modelData.icon || "").startsWith("image://qspixmap/") ? "\u{f2d0}" : ""
-    }
+    readonly property string displayGlyph: replacementGlyph || (iconSource ? "" : TrayModel.fallbackGlyph(modelData))
     readonly property bool primaryClickOpensMenu: TrayModel.primaryClickOpensMenu(modelData)
     // Apps that hide to the tray and ignore Activate (Spotify).
     readonly property var windowApp: TrayModel.windowApp(modelData)
@@ -486,6 +479,7 @@ BarWidget {
     }
 
     OpticalGlyph {
+      id: itemGlyph
       anchors.centerIn: parent
       visible: trayItemRoot.displayGlyph !== ""
       width: Style.bar.iconCanvas
@@ -493,7 +487,21 @@ BarWidget {
       text: trayItemRoot.displayGlyph
       fontFamily: root.fontFamily
       fontSize: Style.font.body
+      paintedSize: trayItemRoot.warpState && !trayItemRoot.replacementGlyph ? width : 0
       color: root.foreground
+    }
+
+    // A short minus below the cloud marks an offline connection at bar size.
+    Rectangle {
+      objectName: "warpOfflineMark"
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.top: parent.verticalCenter
+      anchors.topMargin: Style.space(4)
+      width: Style.space(5)
+      height: Style.space(2)
+      radius: height / 2
+      color: itemGlyph.color
+      visible: !trayItemRoot.replacementGlyph && trayItemRoot.warpState.endsWith("disconnected")
     }
 
     Rectangle {

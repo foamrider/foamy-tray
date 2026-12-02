@@ -13,7 +13,7 @@ import "plugin/TrayModel.js" as TrayModel
 import "plugin/kit/FoamyText.js" as FoamyText
 
 // Offscreen integration test, run by tests/runtime.py: the host's real
-// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and nine synthetic apps on a
+// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and ten synthetic apps on a
 // private D-Bus session supply tray items and DBusMenus. Covers the
 // tray-section hooks (sectionHost, sectionEdge, sectionShown, tray layout,
 // drag drop target), passive items, the open-panel mark, real mouse
@@ -277,7 +277,7 @@ ShellRoot {
     var images = iconParts(anchor).images
     return images.length === 1 && String(images[0].source) === source && images[0].status === (source ? Image.Ready : Image.Null)
   }
-  function warpMatches(t, glyph, attention) {
+  function warpMatches(t, state) {
     var anchor = anchorFor(t, "foamy-warp")
     if (!anchor)
       return false
@@ -285,8 +285,11 @@ ShellRoot {
     var dot = anchor.children.find(function (item) {
       return item.objectName === "warpAttentionDot"
     })
-    return !!dot && dot.visible === attention && parts.images.length === 0 && parts.glyphs.length > 0 && parts.glyphs.every(function (item) {
-      return item.text === glyph
+    var offline = anchor.children.find(function (item) {
+      return item.objectName === "warpOfflineMark"
+    })
+    return !!offline && offline.visible === state.endsWith("disconnected") && !!dot && dot.visible === state.startsWith("attention") && parts.images.length === 0 && parts.glyphs.length > 0 && parts.glyphs.every(function (item) {
+      return item.text === "\u{e792}"
     })
   }
   // Screenshots (tests/runtime.py --shots): the bar window and the menu card,
@@ -1215,15 +1218,17 @@ ShellRoot {
         break
       Commons.Color.shellValues = {}
       test.configure("right", true)
-      status.setText("Active\n".repeat(8) + "Active connected.png\n")
+      status.setText("Active\n".repeat(8) + "Active connected.png\nActive\n")
       break
     case 67:
       if (!test.settle(function () {
-        return t.trayItems.length === 9 && test.showsImage(t, "warp-themed", "image://icon/plus")
-      }, "all nine apps join and the monochrome theme icon is drawn"))
+        return t.trayItems.length === 10 && test.showsImage(t, "warp-themed", "image://icon/plus")
+      }, "all ten apps join and the monochrome theme icon is drawn"))
         break
       test.check(test.showsImage(t, "foamy-path-icon", "") && test.showsImage(t, "foamy-dir-icon", ""), "both an absolute path and an app-only icon name leave the image empty")
       test.check(test.showsImage(t, "asterisk", "image://icon/asterisk"), "a deferred pixmap uses the installed theme icon matching its tray ID")
+      var password = test.iconParts(test.anchorFor(t, "1Password_status_icon_1"))
+      test.check(password.glyphs.length > 0 && password.glyphs[0].text === "\u{f0881}", "1Password's pixmap-only tray ID displays its keyhole")
       var generic = test.iconParts(test.anchorFor(t, "foamy-plain"))
       test.check(generic.glyphs.length > 0 && generic.images.length === 0, "a deferred pixmap without a matching theme icon has a visible fallback")
       var steamParts = test.iconParts(test.anchorFor(t, "steam"))
@@ -1237,7 +1242,7 @@ ShellRoot {
     case 68:
       var state = test.warpIcons[test.warpIndex]
       if (!test.settle(function () {
-        return test.monochromeGrabbed && test.warpMatches(t, ["\u{f0c1}", "\u{f127}", "\u{f0c1}", "\u{f127}"][test.warpIndex], test.warpIndex >= 2)
+        return test.monochromeGrabbed && test.warpMatches(t, state)
       }, "WARP draws its " + state + " connection glyph and badge state"))
         break
       test.shot("warp-" + state)
@@ -1249,7 +1254,7 @@ ShellRoot {
       }, "the bar frame is saved before the reported WARP state changes"))
         break
       if (++test.warpIndex < test.warpIcons.length) {
-        status.setText("Active\n".repeat(8) + "Active " + test.warpIcons[test.warpIndex] + ".png\n")
+        status.setText("Active\n".repeat(8) + "Active " + test.warpIcons[test.warpIndex] + ".png\nActive\n")
         test.stage = 68
       } else {
         test.configure("right", true, false)
@@ -1265,7 +1270,7 @@ ShellRoot {
       break
     case 101:
       if (!test.settle(function () {
-        return test.warpMatches(test.tray(), "\u{f127}", true) && test.showsImage(test.tray(), "foamy-path-icon", "")
+        return test.warpMatches(test.tray(), "attention_disconnected") && test.showsImage(test.tray(), "foamy-path-icon", "")
       }, "a rebuilt tray restores WARP's state and rejects the client's path"))
         break
       test.finish()

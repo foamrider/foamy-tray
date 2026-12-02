@@ -32,13 +32,14 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   the tray, uses its **Show Spotify** menu entry. These apps are recognised by their tray item id or title (never
   by the tooltip, which apps change freely); other apps keep their default click behaviour.
 - Symbolic icons follow the bar foreground. For Cloudflare WARP, the tray
-  reads the reported connection state from the icon name and draws a linked
-  or broken chain. An urgent-colour dot marks a notification.
+  shows the Cloudflare logo. A minus below the cloud marks a disconnected
+  client. An urgent-colour dot marks a notification.
 - The tray accepts installed theme names and Quickshell's in-memory image
   data. Files named by an app and names found only in its own icon directory
   leave an empty, clickable slot. Quickshell 0.3.2 also exposes deferred
   pixmaps that can load client files while drawing. For these, the tray
-  uses an installed theme icon matching the item's ID, or a window glyph.
+  uses an installed theme icon matching the item's ID. With no matching icon,
+  1Password shows its keyhole logo and other unrecognized apps use a window glyph.
   The `glyphs` setting lets you choose an app's glyph.
 
 ### Menus

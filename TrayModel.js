@@ -123,6 +123,14 @@ function replacementGlyph(item, glyphs) {
   return ""
 }
 
+// Choose a mark only when the tray has no safe image to draw. 1Password's
+// Electron item can have an empty title and an ID like 1Password_status_icon_1.
+function fallbackGlyph(item) {
+  if (nameMatches(item.id, "1password") || nameMatches(item.title, "1password")) return "\u{f0881}"
+  if (appKind(item) === "warp") return "\u{e792}"
+  return String(item.icon || "").startsWith("image://qspixmap/") ? "\u{f2d0}" : ""
+}
+
 // WARP advertises Activate, but its useful tray surface is the menu. Apps
 // drawn with a glyph and menu-only items open their menu on left-click too.
 function primaryClickOpensMenu(item) {
