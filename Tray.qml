@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import Quickshell
 import QtQuick
 import QtQuick.Effects
@@ -37,6 +38,26 @@ BarWidget {
     return item.status !== Status.Passive
   })
   readonly property int trayItemExtent: Style.bar.iconSlot
+
+  // Quickshell 0.3.2 omits the service address from its QML item. Match
+  // only an unambiguous native ID, counting passive registrations as well.
+  readonly property var passwordItem: {
+    const matches = SystemTray.items.values.filter(entry => entry.id === "1Password_status_icon_1")
+    const item = matches.length === 1 ? matches[0] : null
+    return visible && item && item.status !== Status.Passive && !TrayModel.customGlyph(item, setting("glyphs", null)) && /^image:\/\/qspixmap\/[0-9]+\/[0-9]+$/.test(item.icon) ? item : null
+  }
+  // A bar exists per monitor. The host lists all instances of this widget,
+  // so only the first visible one needing this frame owns the reader.
+  readonly property var passwordHost: passwordItem && hostBar ? hostBar.moduleWidgets(moduleName).find(widget => widget.passwordItem === passwordItem) : null
+  readonly property OnePasswordPixmap loadedPasswordReader: passwordReader.item as OnePasswordPixmap
+  readonly property string passwordFrame: loadedPasswordReader ? loadedPasswordReader.image : ""
+  Loader {
+    id: passwordReader
+    active: root.passwordHost === root
+    sourceComponent: OnePasswordPixmap {
+      revision: root.passwordItem ? root.passwordItem.icon : ""
+    }
+  }
 
   // The bar parents its tray-section widgets here. Keep them alongside the
   // app icons, with no drawer.
@@ -309,6 +330,7 @@ BarWidget {
     }
     TrayItem {
       required property int index
+      passwordImage: modelData === root.passwordItem && root.passwordHost ? root.passwordHost.passwordFrame : ""
       x: root.vertical ? (root.barSize - width) / 2 : index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0)
       y: root.vertical ? index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0) : (root.barSize - height) / 2
     }
@@ -440,7 +462,8 @@ BarWidget {
     // Special cases are matched by the item's id or title (TrayModel.js),
     // never by its tooltip.
     readonly property string replacementGlyph: TrayModel.replacementGlyph(modelData, root.setting("glyphs", null))
-    readonly property string iconSource: replacementGlyph ? "" : TrayModel.warpArtwork(warpState) || TrayModel.iconSource(modelData.icon, function (name) {
+    required property string passwordImage
+    readonly property string iconSource: replacementGlyph ? "" : passwordImage || TrayModel.warpArtwork(warpState) || TrayModel.iconSource(modelData.icon, function (name) {
       return Quickshell.hasThemeIcon(name)
     }, modelData.id)
     readonly property string displayGlyph: replacementGlyph || (iconSource && !(warpState && trayImage.failed) ? "" : TrayModel.fallbackGlyph(modelData))
@@ -526,9 +549,9 @@ BarWidget {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onEntered: if (root.bar)
-        root.bar.showTooltip(trayItemRoot, root.trayTooltip(modelData))
+        root.hostBar.showTooltip(trayItemRoot, root.trayTooltip(trayItemRoot.modelData))
       onExited: if (root.bar)
-        root.bar.hideTooltip(trayItemRoot)
+        root.hostBar.hideTooltip(trayItemRoot)
       onPressed: function (mouse) {
         if (mouse.button === Qt.RightButton) {
           trayItemRoot.displayMenu()

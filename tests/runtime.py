@@ -141,8 +141,8 @@ def _unfilter_png_byte(filt, raw_byte, left, up, up_left):
     return raw_byte
 
 
-def visible_png_pixels(path):
-    """Count pixels with alpha > 0 in an 8-bit RGB or RGBA PNG written by Qt."""
+def icon_pixels(path):
+    """Count visible pixels and sample the centre RGBA pixel of a Qt icon grab."""
     data = Path(path).read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"{path}: not a PNG")
@@ -157,9 +157,9 @@ def visible_png_pixels(path):
                 raise ValueError(f"{path}: unsupported PNG depth={depth} color_type={color_type}")
         elif kind == b"IDAT":
             idat.extend(chunk)
-    if color_type == 2:
-        return width * height
-    stride = width * 4
+    channels = 3 if color_type == 2 else 4
+    stride = width * channels
+    centre = ()
     raw = zlib.decompress(bytes(idat))
     prev = bytearray(stride)
     visible = 0
@@ -168,22 +168,30 @@ def visible_png_pixels(path):
         filt = raw[offset]
         cur = bytearray(raw[offset + 1 : offset + 1 + stride])
         for x in range(stride):
-            left = cur[x - 4] if x >= 4 else 0
-            up_left = prev[x - 4] if x >= 4 else 0
+            left = cur[x - channels] if x >= channels else 0
+            up_left = prev[x - channels] if x >= channels else 0
             cur[x] = _unfilter_png_byte(filt, cur[x], left, prev[x], up_left)
-        visible += sum(1 for a in range(3, stride, 4) if cur[a] > 0)
+        if row_index == height // 2:
+            i = (width // 2) * channels
+            centre = tuple(cur[i : i + channels]) + (() if channels == 4 else (255,))
+        visible += width if channels == 3 else sum(1 for a in range(3, stride, 4) if cur[a] > 0)
         prev = cur
-    return visible
+    return visible, centre
 
 
-def monochrome_icon_problems(out_dir):
-    """Verify the grabbed monochrome tray icon rendered visible pixels under
-    the harness's software renderer."""
+def rendered_icon_problems(out_dir):
+    """Check the software-rendered theme icon and both native ARGB frames."""
     grab = Path(out_dir) / "monochrome-icon.png"
     if not grab.is_file():
         return ["monochrome tray icon grab monochrome-icon.png was not written"]
-    visible = visible_png_pixels(grab)
-    return [] if visible > 0 else ["monochrome tray icon rendered 0 visible pixels under software rendering"]
+    visible, _ = icon_pixels(grab)
+    problems = [] if visible > 0 else ["monochrome tray icon rendered 0 visible pixels under software rendering"]
+    for frame, expected in (("first", (125, 90, 210, 255)), ("second", (40, 160, 200, 128))):
+        _, actual = icon_pixels(Path(out_dir) / f"password-{frame}.png")
+        # Qt composites premultiplied pixels. Unpremultiplication can round RGB by one.
+        if any(abs(a - b) > 1 for a, b in zip(actual, expected, strict=True)):
+            problems.append(f"native 1Password {frame} centre pixel {actual}, expected {expected}")
+    return problems
 
 
 def watch_client_icons(base):
@@ -200,6 +208,7 @@ def watch_client_icons(base):
             "menu-path.png",
             "foamy-menu-local",
             "glyph-icon.png",
+            "password-overlay.png",
             "path-icon.png",
             "foamy-dir-icon",
             "connected.png",
@@ -294,14 +303,14 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
             os.killpg(fixture.pid, signal.SIGTERM)
             fixture.wait(timeout=5)
     host_commands = run.host_commands()
-    monochrome_problems = monochrome_icon_problems(run.out) if "FOAMY DONE" in run.log else []
+    render_problems = rendered_icon_problems(run.out) if "FOAMY DONE" in run.log else []
     run.ok = (
         "FOAMY DONE" in run.log
         and "FOAMY FAIL" not in run.log
         and not any(marker in run.log for marker in harness.FAILURE_MARKERS + TRAY_ERRORS)
         and not host_commands
         and not check_problems
-        and not monochrome_problems
+        and not render_problems
     )
     result = next(
         (line.split("FOAMY RESULT ", 1)[1] for line in run.log.splitlines() if "FOAMY RESULT" in line), "no result"
@@ -310,7 +319,7 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
     print(f"{'PASS' if ok else 'FAIL'} runtime {host_name} ({theme}): {result}")
     if not ok:
         errors = [line for line in run.log.splitlines() if any(marker in line for marker in TRAY_ERRORS)]
-        problems = run.failures() + errors + check_problems + monochrome_problems
+        problems = run.failures() + errors + check_problems + render_problems
         print("\n".join("    " + line for line in (problems or run.log.splitlines()[-40:])))
         for line in host_commands:
             print(f"    host command run: {line}")

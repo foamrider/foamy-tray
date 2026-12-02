@@ -1,0 +1,77 @@
+"""Print a base64 PNG from the registered 1Password SNI's ARGB bytes."""
+
+import base64
+import re
+import resource
+import signal
+import struct
+import sys
+import zlib
+
+import dbus
+
+ITEM_ID = "1Password_status_icon_1"
+ITEM_PATH = "/StatusNotifierItem"
+WATCHER = "org.kde.StatusNotifierWatcher"
+SNI = "org.kde.StatusNotifierItem"
+REGISTRATION = re.compile(r"org\.freedesktop\.StatusNotifierItem-[1-9][0-9]{0,9}-1(?:/StatusNotifierItem)?")
+
+
+def prop(bus, owner, path, interface, key):
+    return bus.call_blocking(
+        owner, path, dbus.PROPERTIES_IFACE, "Get", "ss", (interface, key), timeout=0.4, byte_arrays=True
+    )
+
+
+def native_frames(bus):
+    registrations = prop(
+        bus, bus.get_name_owner(WATCHER), "/StatusNotifierWatcher", WATCHER, "RegisteredStatusNotifierItems"
+    )
+    if not isinstance(registrations, dbus.Array) or registrations.signature != "s" or len(registrations) > 64:
+        raise ValueError("invalid registrations")
+    owner = None
+    for entry in registrations:
+        if len(entry) > 100 or not REGISTRATION.fullmatch(entry):
+            continue
+        # Pin both property reads to the same connection across an app restart.
+        candidate = bus.get_name_owner(entry.split("/", 1)[0])
+        if prop(bus, candidate, ITEM_PATH, SNI, "Id") == ITEM_ID:
+            if owner is not None:
+                raise ValueError("ambiguous tray ID")
+            owner = candidate
+    if owner is None:
+        raise ValueError("tray item unavailable")
+    return prop(bus, owner, ITEM_PATH, SNI, "IconPixmap")
+
+
+def encode(frames):
+    if not isinstance(frames, dbus.Array) or frames.signature != "(iiay)" or not 1 <= len(frames) <= 16:
+        raise ValueError("invalid pixmap list")
+    for width, height, data in frames:
+        if not (1 <= width <= 256 and 1 <= height <= 256 and len(data) == width * height * 4):
+            raise ValueError("invalid pixmap dimensions or length")
+    width, height, argb = max(frames, key=lambda f: min(f[0], f[1]))
+    rgba = bytearray(len(argb))
+    for channel in range(4):
+        rgba[channel::4] = argb[(channel + 1) % 4 :: 4]
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    stride = width * 4
+    rows = b"".join(b"\0" + rgba[i : i + stride] for i in range(0, len(rgba), stride))
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    return base64.b64encode(png).decode("ascii")
+
+
+if __name__ == "__main__":
+    # libdbus buffers the reply before Python sees its signature. Bound this
+    # one-shot reader before connecting, including malformed and oversized replies.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_AS, (48 << 20, 48 << 20))
+    signal.alarm(2)
+    try:
+        print(encode(native_frames(dbus.SessionBus())))
+    except (ValueError, dbus.DBusException, MemoryError):
+        sys.exit(1)

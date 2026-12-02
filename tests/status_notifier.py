@@ -127,6 +127,10 @@ class Menu(dbus.service.Object):
         pass
 
 
+PASSWORD_ID = "1Password_status_icon_1"
+PASSWORD_BUS = dbus.service.BusName(f"org.freedesktop.StatusNotifierItem-{os.getpid()}-1", bus=bus)
+
+
 class Item(dbus.service.Object):
     def __init__(
         self,
@@ -149,7 +153,8 @@ class Item(dbus.service.Object):
         self.icon_name = icon_name
         self.icon_theme_path = icon_theme_path
         # False for an app that sends no in-memory icon (an empty IconPixmap).
-        self.pixmap = pixmap
+        self.pixmap = PIXMAP if pixmap else dbus.Array([], signature="(iiay)")
+        self.frame = ""
         # Where the file lives that the status line names after the status.
         self.icon_dir = icon_dir
         self.line = line
@@ -166,10 +171,12 @@ class Item(dbus.service.Object):
             "Title": self.title,
             "Status": self.status,
             "IconName": self.icon_name,
-            "IconPixmap": PIXMAP if self.pixmap else dbus.Array([], signature="(iiay)"),
+            "IconPixmap": self.pixmap,
             "ItemIsMenu": False,
             "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), self.tooltip, ""), signature="sa(iiay)ss"),
         }
+        if self.item_id == PASSWORD_ID:
+            props["OverlayIconName"] = str(CLIENT_ICONS / "password-overlay.png")
         # An app without a DBusMenu has no Menu property.
         if self.menu_path:
             props["Menu"] = dbus.ObjectPath(self.menu_path)
@@ -210,13 +217,22 @@ class Item(dbus.service.Object):
         if not self.registered:
             try:
                 watcher = bus.get_object("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher")
-                watcher.RegisterStatusNotifierItem(self.path, dbus_interface="org.kde.StatusNotifierWatcher")
+                address = PASSWORD_BUS.get_name() if self.item_id == PASSWORD_ID else self.path
+                watcher.RegisterStatusNotifierItem(address, dbus_interface="org.kde.StatusNotifierWatcher")
                 self.registered = True
             except dbus.DBusException:
                 return True
         lines = status_file.read_text().split("\n") if status_file.exists() else []
         fields = lines[self.line].split() if len(lines) > self.line else []
         status = fields[0] if fields else "Passive"
+        if self.item_id == PASSWORD_ID:
+            frame = fields[1] if len(fields) > 1 else "first"
+            if self.frame != frame:
+                self.frame = frame
+                pixel = bytes([255, 125, 90, 210] if frame == "first" else [128, 40, 160, 200])
+                data = pixel * 256 if frame != "invalid" else b"short"
+                self.pixmap = dbus.Array([(16, 16, dbus.ByteArray(data))], signature="(iiay)")
+                self.NewIcon()
         if self.icon_dir and len(fields) > 1 and str(self.icon_dir / fields[1]) != self.icon_name:
             self.icon_name = str(self.icon_dir / fields[1])
             self.NewIcon()
@@ -309,7 +325,7 @@ items = [
         icon_name="foamy-dir-icon",
         icon_theme_path=str(CLIENT_ICONS),
     ),
-    Item("/org/foamy/Password", "1Password_status_icon_1", "", 9, None),
+    Item("/StatusNotifierItem", PASSWORD_ID, "", 9, None),
     Item("/org/foamy/Themed", "warp-themed", "warp-taskbar", 7, None, icon_name="plus"),
     Item(
         "/org/foamy/Warp",

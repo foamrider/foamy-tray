@@ -43,6 +43,7 @@ ShellRoot {
   property int warpIndex: 0
   readonly property var warpIcons: ["connected", "disconnected", "attention", "attention_disconnected"]
   property bool monochromeGrabbed: false
+  property string passwordFrame: ""
   readonly property string shots: Quickshell.env("FOAMY_TRAY_SHOTS") || ""
   readonly property string theme: Quickshell.env("FOAMY_TRAY_THEME") || "dark"
   readonly property bool flipsTheme: !shots && theme !== "light"
@@ -1231,8 +1232,6 @@ ShellRoot {
         break
       test.check(test.showsImage(t, "foamy-path-icon", "") && test.showsImage(t, "foamy-dir-icon", ""), "both an absolute path and an app-only icon name leave the image empty")
       test.check(test.showsImage(t, "asterisk", "image://icon/asterisk"), "a deferred pixmap uses the installed theme icon matching its tray ID")
-      var password = test.iconParts(test.anchorFor(t, "1Password_status_icon_1"))
-      test.check(password.glyphs.length > 0 && password.glyphs[0].text === "\u{f0881}", "1Password's pixmap-only tray ID displays its keyhole")
       var generic = test.iconParts(test.anchorFor(t, "foamy-plain"))
       test.check(generic.glyphs.length > 0 && generic.images.length === 0, "a deferred pixmap without a matching theme icon has a visible fallback")
       var steamParts = test.iconParts(test.anchorFor(t, "steam"))
@@ -1277,11 +1276,78 @@ ShellRoot {
         return test.warpMatches(test.tray(), "attention_disconnected") && test.showsImage(test.tray(), "foamy-path-icon", "")
       }, "a rebuilt tray restores WARP's state and rejects the client's path"))
         break
+      test.clickIcon(test.appIndex(t, "1Password_status_icon_1"), Qt.LeftButton)
+      break
+    case 102:
+      if (!test.settle(function () {
+        return test.eventLog().indexOf("/StatusNotifierItem - activate") !== -1
+      }, "1Password receives ordinary activation"))
+        break
+      test.capturePassword(t, "first")
+      break
+    case 103:
+      if (!test.settle(function () {
+        return test.passwordFrame === "first"
+      }, "the first native 1Password image is drawn"))
+        break
+      status.setText("Active\n".repeat(8) + "Active attention_disconnected.png\nActive second\n")
+      break
+    case 104:
+      test.capturePassword(t, "second")
+      break
+    case 105:
+      if (!test.settle(function () {
+        return test.passwordFrame === "second"
+      }, "the changed native 1Password image is drawn"))
+        break
+      status.setText("Active\n".repeat(8) + "Active attention_disconnected.png\nActive invalid\n")
+      break
+    case 106:
+      if (!test.settle(function () {
+        return test.iconParts(test.anchorFor(t, "1Password_status_icon_1")).images.length === 0
+      }, "malformed native bytes clear the old 1Password image"))
+        break
+      test.configure("right", true, true, {
+        id: "foamy.tray",
+        glyphs: {
+          "1password": "X"
+        }
+      })
+      status.setText("Active\n".repeat(8) + "Active attention_disconnected.png\nActive first\n")
+      break
+    case 107:
+      if (!test.settle(function () {
+        const parts = test.iconParts(test.anchorFor(t, "1Password_status_icon_1"))
+        return parts.images.length === 0 && parts.glyphs.some(glyph => glyph.text === "X")
+      }, "the configured 1Password glyph overrides the native frame"))
+        break
+      test.configure("right", true)
+      break
+    case 108:
+      if (!test.settle(function () {
+        const parts = test.iconParts(test.anchorFor(t, "1Password_status_icon_1"))
+        return parts.glyphs.length === 0 && parts.images.length === 1 && parts.images[0].status === Image.Ready
+      }, "removing the override restores the native image"))
+        break
       test.finish()
       break
     }
     if (!test.waiting && !test.finished)
       driver.restart()
+  }
+  property string lastPasswordSource: ""
+  function capturePassword(t, frame) {
+    const anchor = anchorFor(t, "1Password_status_icon_1")
+    if (!settle(function () {
+      const images = iconParts(anchor).images
+      return images.length === 1 && images[0].status === Image.Ready && String(images[0].source) !== lastPasswordSource
+    }, "1Password draws its " + frame + " native image"))
+      return
+    lastPasswordSource = String(iconParts(anchor).images[0].source)
+    anchor.grabToImage(function (image) {
+      if (image.saveToFile(Quickshell.env("FOAMY_OUT") + "/password-" + frame + ".png"))
+        passwordFrame = frame
+    })
   }
   function nextOrientation() {
     Commons.Color.shellValues = {}

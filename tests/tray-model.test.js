@@ -66,7 +66,7 @@ test("a recognized tray ID selects the fallback, state and click action before t
   assert.equal(Model.fallbackGlyph(vpn), "\u{e792}")
   assert.equal(Model.warpState(vpn), "disconnected")
   assert.equal(Model.primaryClickOpensMenu(vpn), true)
-  assert.equal(Model.fallbackGlyph(password), "\u{f0881}")
+  assert.equal(Model.fallbackGlyph(password), "")
   assert.equal(Model.warpState(password), "")
   assert.equal(Model.primaryClickOpensMenu(password), false)
   assert.equal(Model.primaryClickOpensMenu({ ...password, onlyMenu: true }), true)

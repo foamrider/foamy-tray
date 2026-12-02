@@ -39,8 +39,10 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   data. Files named by an app and names found only in its own icon directory
   leave an empty, clickable slot. Quickshell 0.3.2 also exposes deferred
   pixmaps that can load client files while drawing. For these, the tray
-  uses an installed theme icon matching the item's ID. With no matching icon,
-  1Password shows its keyhole logo and other unrecognized apps use a window glyph.
+  reads 1Password’s native tray pixmap bytes on each icon change with
+  Omarchy’s existing `python-dbus` package. Its colours
+  and transparency come from the app. Other deferred pixmaps and unavailable
+  1Password frames use an installed theme icon matching the item’s ID, or a window glyph.
   The `glyphs` setting lets you choose an app's glyph.
 
 ### Menus

@@ -124,11 +124,9 @@ function replacementGlyph(item, glyphs) {
   return ""
 }
 
-// Choose a mark only when the tray has no safe image to draw. 1Password's
-// Electron item can have an empty title and an ID like 1Password_status_icon_1.
+// Choose a mark only when the tray has no safe image to draw.
 function fallbackGlyph(item) {
   var kind = appKind(item)
-  if (kind === "onepassword") return "\u{f0881}"
   if (kind === "warp") return "\u{e792}"
   return String(item && item.icon || "").startsWith("image://qspixmap/") ? "\u{f2d0}" : ""
 }
