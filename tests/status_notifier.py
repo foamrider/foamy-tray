@@ -127,8 +127,8 @@ class Menu(dbus.service.Object):
         pass
 
 
-PASSWORD_ID = "1Password_status_icon_1"
-PASSWORD_BUS = dbus.service.BusName(f"org.freedesktop.StatusNotifierItem-{os.getpid()}-1", bus=bus)
+PASSWORD_ID = "1Password_status_icon_2"
+PASSWORD_BUS = dbus.service.BusName(f"org.freedesktop.StatusNotifierItem-{os.getpid()}-2", bus=bus)
 
 
 class Item(dbus.service.Object):

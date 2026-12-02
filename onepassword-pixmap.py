@@ -10,11 +10,13 @@ import zlib
 
 import dbus
 
-ITEM_ID = "1Password_status_icon_1"
+ITEM_ID = re.compile(r"1Password_status_icon_([1-9][0-9]{0,9})")
 ITEM_PATH = "/StatusNotifierItem"
 WATCHER = "org.kde.StatusNotifierWatcher"
 SNI = "org.kde.StatusNotifierItem"
-REGISTRATION = re.compile(r"org\.freedesktop\.StatusNotifierItem-[1-9][0-9]{0,9}-1(?:/StatusNotifierItem)?")
+REGISTRATION = re.compile(
+    r"org\.freedesktop\.StatusNotifierItem-[1-9][0-9]{0,9}-([1-9][0-9]{0,9})(?:/StatusNotifierItem)?"
+)
 
 
 def prop(bus, owner, path, interface, key):
@@ -23,7 +25,10 @@ def prop(bus, owner, path, interface, key):
     )
 
 
-def native_frames(bus):
+def native_frames(bus, item_id):
+    generation = ITEM_ID.fullmatch(item_id)
+    if not generation:
+        raise ValueError("invalid tray ID")
     registrations = prop(
         bus, bus.get_name_owner(WATCHER), "/StatusNotifierWatcher", WATCHER, "RegisteredStatusNotifierItems"
     )
@@ -31,21 +36,34 @@ def native_frames(bus):
         raise ValueError("invalid registrations")
     owner = None
     for entry in registrations:
-        if len(entry) > 100 or not REGISTRATION.fullmatch(entry):
+        registration = REGISTRATION.fullmatch(entry) if len(entry) <= 100 else None
+        if not registration or registration[1] != generation[1]:
             continue
         # Pin both property reads to the same connection across an app restart.
+        candidate = None
         try:
             candidate = bus.get_name_owner(entry.split("/", 1)[0])
-            item_id = prop(bus, candidate, ITEM_PATH, SNI, "Id")
+            registered_id = prop(bus, candidate, ITEM_PATH, SNI, "Id")
         except dbus.DBusException as error:
-            # The watcher can still list an app that has just disconnected.
+            # Ignore registrations that have disappeared or expose no SNI Id.
             if error.get_dbus_name() in (
                 "org.freedesktop.DBus.Error.NameHasNoOwner",
                 "org.freedesktop.DBus.Error.ServiceUnknown",
+                "org.freedesktop.DBus.Error.UnknownObject",
+                "org.freedesktop.DBus.Error.UnknownInterface",
+                "org.freedesktop.DBus.Error.UnknownProperty",
+            ):
+                continue
+            # A disconnect with a pending Get also returns NoReply. A live,
+            # unresponsive peer still has an unknown identity.
+            if (
+                error.get_dbus_name() == "org.freedesktop.DBus.Error.NoReply"
+                and candidate
+                and not bus.name_has_owner(candidate)
             ):
                 continue
             raise
-        if item_id == ITEM_ID:
+        if registered_id == item_id:
             if owner is not None:
                 raise ValueError("ambiguous tray ID")
             owner = candidate
@@ -82,6 +100,8 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_AS, (48 << 20, 48 << 20))
     signal.alarm(2)
     try:
-        print(encode(native_frames(dbus.SessionBus())))
+        if len(sys.argv) != 2:
+            sys.exit(1)
+        print(encode(native_frames(dbus.SessionBus(), sys.argv[1])))
     except (ValueError, dbus.DBusException, MemoryError):
         sys.exit(1)

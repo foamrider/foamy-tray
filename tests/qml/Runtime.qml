@@ -1277,11 +1277,11 @@ ShellRoot {
       }, "a rebuilt tray restores WARP's state and rejects the client's path"))
         break
       if (!test.settle(function () {
-        const password = test.anchorFor(t, "1Password_status_icon_1")
+        const password = test.anchorFor(t, "1Password_status_icon_2")
         return password && (!password.windowApp || password.windowAppEntries.length > 0)
       }, "the conflicting Spotify title has finished loading its click target"))
         break
-      test.clickIcon(test.appIndex(t, "1Password_status_icon_1"), Qt.LeftButton)
+      test.clickIcon(test.appIndex(t, "1Password_status_icon_2"), Qt.LeftButton)
       break
     case 102:
       if (!test.settle(function () {
@@ -1309,7 +1309,7 @@ ShellRoot {
       break
     case 106:
       if (!test.settle(function () {
-        return test.iconParts(test.anchorFor(t, "1Password_status_icon_1")).images.length === 0
+        return test.iconParts(test.anchorFor(t, "1Password_status_icon_2")).images.length === 0
       }, "malformed native bytes clear the old 1Password image"))
         break
       test.configure("right", true, true, {
@@ -1322,7 +1322,7 @@ ShellRoot {
       break
     case 107:
       if (!test.settle(function () {
-        const parts = test.iconParts(test.anchorFor(t, "1Password_status_icon_1"))
+        const parts = test.iconParts(test.anchorFor(t, "1Password_status_icon_2"))
         return parts.images.length === 0 && parts.glyphs.some(glyph => glyph.text === "X")
       }, "the configured 1Password glyph overrides the native frame"))
         break
@@ -1330,7 +1330,7 @@ ShellRoot {
       break
     case 108:
       if (!test.settle(function () {
-        const parts = test.iconParts(test.anchorFor(t, "1Password_status_icon_1"))
+        const parts = test.iconParts(test.anchorFor(t, "1Password_status_icon_2"))
         return parts.glyphs.length === 0 && parts.images.length === 1 && parts.images[0].status === Image.Ready
       }, "removing the override restores the native image"))
         break
@@ -1342,7 +1342,7 @@ ShellRoot {
   }
   property string lastPasswordSource: ""
   function capturePassword(t, frame) {
-    const anchor = anchorFor(t, "1Password_status_icon_1")
+    const anchor = anchorFor(t, "1Password_status_icon_2")
     if (!settle(function () {
       const images = iconParts(anchor).images
       return images.length === 1 && images[0].status === Image.Ready && String(images[0].source) !== lastPasswordSource

@@ -42,7 +42,7 @@ BarWidget {
   // Quickshell 0.3.2 omits the service address from its QML item. Match
   // only an unambiguous native ID, counting passive registrations as well.
   readonly property var passwordItem: {
-    const matches = SystemTray.items.values.filter(entry => entry.id === "1Password_status_icon_1")
+    const matches = SystemTray.items.values.filter(entry => entry.id.length <= 32 && /^1Password_status_icon_[1-9][0-9]{0,9}$/.test(entry.id))
     const item = matches.length === 1 ? matches[0] : null
     return visible && item && item.status !== Status.Passive && !TrayModel.customGlyph(item, setting("glyphs", null)) && /^image:\/\/qspixmap\/[0-9]+\/[0-9]+$/.test(item.icon) ? item : null
   }
@@ -55,6 +55,7 @@ BarWidget {
     id: passwordReader
     active: root.passwordHost === root
     sourceComponent: OnePasswordPixmap {
+      itemId: root.passwordItem ? root.passwordItem.id : ""
       revision: root.passwordItem ? root.passwordItem.icon : ""
     }
   }
