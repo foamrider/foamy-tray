@@ -247,16 +247,24 @@ BarWidget {
       return
     // Release every bar's obsolete lookup before the pointer changes owner.
     close()
+    if (anchorItem)
+      anchorItem.menuError = ""
     if (!id) {
+      if (anchorItem)
+        anchorItem.showMenuError(FoamyI18n.t("Could not identify this app’s menu."))
       console.warn("foamy.tray: not asking for a context menu: the tray item's Id is empty, too long or has control characters")
       return
     }
     const request = {
       item: item,
-      id: id
+      id: id,
+      anchor: anchorItem
     }
-    if (!ownsAppMenu(request))
+    if (!ownsAppMenu(request)) {
+      if (anchorItem && item.status !== Status.Passive)
+        anchorItem.showMenuError(SystemTray.items.rowCount() > 64 ? FoamyI18n.t("This menu is unavailable with more than 64 registered tray items.") : FoamyI18n.t("Could not identify this app’s menu."))
       return
+    }
     hideTooltipFor(anchorItem)
     requestedMenu = request
     startAppMenu()
@@ -265,6 +273,7 @@ BarWidget {
   function startAppMenu() {
     if (!ownsAppMenu(requestedMenu) || contextMenuHelper.busy)
       return
+    contextMenuHelper.anchor = requestedMenu.anchor
     contextMenuHelper.cancelled = false
     contextMenuHelper.busy = true
     // Keep glibc's thread arenas within the helper's address-space limit.
@@ -276,6 +285,7 @@ BarWidget {
     id: contextMenuHelper
     property bool busy: false
     property bool cancelled: false
+    property TrayItem anchor: null
     stdinEnabled: true
     stdout: SplitParser {
       onRead: line => {
@@ -296,8 +306,12 @@ BarWidget {
         Qt.callLater(root.startAppMenu)
     }
     onExited: function (exitCode, exitStatus) {
-      if (!cancelled && (exitCode !== 0 || exitStatus !== 0))
+      if (!cancelled && (exitCode !== 0 || exitStatus !== 0)) {
+        if (anchor)
+          anchor.showMenuError(FoamyI18n.t("Could not open this app’s menu."))
         console.warn("foamy.tray: context menu helper failed (exit " + exitCode + ", status " + exitStatus + ")")
+      }
+      anchor = null
     }
   }
 
@@ -567,6 +581,17 @@ BarWidget {
 
     required property var modelData
     property bool menuOpen: false
+    property string menuError: ""
+
+    function tooltipText() {
+      return menuError || root.trayTooltip(modelData)
+    }
+
+    function showMenuError(message) {
+      menuError = message
+      if (tooltipHovered && root.hostBar)
+        root.hostBar.showTooltip(trayItemRoot, tooltipText())
+    }
     readonly property string warpState: TrayModel.warpState(modelData)
     // Special cases are matched by the item's id or title (TrayModel.js),
     // never by its tooltip.
@@ -667,9 +692,11 @@ BarWidget {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onEntered: if (root.bar)
-        root.hostBar.showTooltip(trayItemRoot, root.trayTooltip(trayItemRoot.modelData))
-      onExited: if (root.bar)
-        root.hostBar.hideTooltip(trayItemRoot)
+        root.hostBar.showTooltip(trayItemRoot, trayItemRoot.tooltipText())
+      onExited: {
+        trayItemRoot.menuError = ""
+        root.hideTooltipFor(trayItemRoot)
+      }
       onPressed: function (mouse) {
         if (mouse.button === Qt.RightButton) {
           root.openContextMenu(trayItemRoot.modelData, trayItemRoot)
