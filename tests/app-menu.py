@@ -163,7 +163,7 @@ class MenuTest(unittest.TestCase):
     def launch(self, wanted, confirm=True):
         proc = subprocess.Popen(
             [PYTHON, "-I", str(THIS.with_name("app_menu_display.py")), str(self.root), str(HELPER), wanted],
-            env=self.env,
+            env=dict(self.env, MALLOC_ARENA_MAX="1"),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,

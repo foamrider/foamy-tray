@@ -267,7 +267,8 @@ BarWidget {
       return
     contextMenuHelper.cancelled = false
     contextMenuHelper.busy = true
-    contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", "/usr/bin/python3", "-I", root.appMenuPath, requestedMenu.id]
+    // Keep glibc's thread arenas within the helper's address-space limit.
+    contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", "/usr/bin/env", "MALLOC_ARENA_MAX=1", "/usr/bin/python3", "-I", root.appMenuPath, requestedMenu.id]
     contextMenuHelper.running = true
   }
 
