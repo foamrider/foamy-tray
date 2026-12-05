@@ -12,8 +12,8 @@ omarchy plugin add https://github.com/foamrider/foamy-tray.git --enable
 ```
 
 Remove the stock tray widget (or any other tray) from the bar layout, so icons
-don't show twice. Supports horizontal and vertical bars on Omarchy 4.5. Apps
-marked passive do not appear.
+don't show twice. Supports horizontal and vertical bars on Omarchy 4.5 and
+4.6. Apps marked passive do not appear.
 
 Widgets in `bar.layout.tray` stay visible beside the application icons,
 without a drawer. They remain visible even when no applications have tray
@@ -22,9 +22,14 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
 
 ## Use
 
-- Left-click runs the app's default action; right-click opens its menu
-  (an app without a menu ignores it); middle-click runs its secondary
-  action; scrolling is passed to the app.
+- Left-click runs the app's default action; right-click opens its menu;
+  middle-click runs its secondary action; scrolling is passed to the app.
+  An app that exports no menu and draws its own, such as a Windows app
+  under Wine, gets right-click through Omarchy 4.6's
+  `omarchy-tray-context-menu`, which asks the app to show its menu at the
+  pointer. Omarchy 4.5 has no such helper, so there right-click does
+  nothing for these apps. The helper gets 10 seconds; one that runs longer
+  is stopped.
 - Steam, Remmina and ChatGPT are drawn with theme-aware Omarchy font glyphs
   and open their menus on left-click. Cloudflare WARP also opens its menu on
   left-click. Spotify ignores the default action, so left-click brings its
@@ -104,8 +109,7 @@ python3 -I tests/runtime.py [--shots DIR] [--theme light]
 omarchy plugin validate .
 ```
 
-`tests/runtime.py` loads the host's real bar from the installed Omarchy 4.5
-shell (`/usr/share/omarchy/shell`; set `FOAMY_HOST_45` to use another tree)
+`tests/runtime.py` loads the real bar from each Omarchy shell selected by foamy-kit
 offscreen, in temporary HOME and XDG directories, with the bar's window
 swapped for an offscreen one. Ten synthetic
 apps on the harness's private D-Bus session provide tray items and
@@ -113,6 +117,10 @@ menus (six have none), so the desktop's own tray is never seen or touched, and n
 runs. The test exercises all four bar positions, tray-section layout and
 dragging, mouse actions, tooltips, glyph settings, keyboard navigation,
 scrolling, and popup anchoring as apps and neighbouring widgets change.
+A fake `omarchy-tray-context-menu` records right-clicks on an app
+without a menu, and fails, hangs or ignores SIGTERM on request; a missing
+helper (Omarchy 4.5) is tested too. Set `FOAMY_HOST_45` or `FOAMY_HOST_46`
+to the matching release’s shell directory to test another installation.
 It checks long and multiline text, trusted menu image data, theme icons,
 WARP's four states, and a clickable fallback for ambiguous pixmaps.
 An inotify watch detects opens of ordinary client PNGs by path or through

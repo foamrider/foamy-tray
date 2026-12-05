@@ -3,6 +3,7 @@ import Quickshell
 import QtQuick
 import QtQuick.Effects
 import Quickshell.Hyprland
+import Quickshell.Io
 import Quickshell.Services.SystemTray
 import qs.Commons
 import qs.Commons as Commons
@@ -197,9 +198,55 @@ BarWidget {
   onTrayMenuOpenChanged: syncActiveMenuAnchor()
   onActiveTrayAnchorChanged: syncActiveMenuAnchor()
 
-  // An app without a DBusMenu has no menu to open. Quickshell's
-  // item.display() only logs "No menu present" for it and never calls the
-  // app's ContextMenu method, so right-click does nothing there.
+  // Right-click: the app's exported DBusMenu in the card, or, for an app
+  // that exports none and draws its own (a Windows app under Wine), the
+  // host's helper. Quickshell can only show DBusMenus: its item.display()
+  // only logs "No menu present" and never calls the app's ContextMenu.
+  function openContextMenu(item, anchorItem) {
+    if (!item)
+      return
+    if (item.hasMenu)
+      openTrayMenu(item, anchorItem)
+    else
+      askAppMenu(item, anchorItem)
+  }
+
+  // timeout owns the helper's process group, including its busctl lookups.
+  property string contextMenuCommand: "omarchy-tray-context-menu"
+  property int contextMenuDeadline: 10000
+  property bool contextMenuRunning: false
+
+  function askAppMenu(item, anchorItem) {
+    var id = TrayModel.contextMenuId(item)
+    if (!id) {
+      console.warn("foamy.tray: not asking for a context menu: the tray item's Id is empty, too long or has control characters")
+      return
+    }
+    if (contextMenuRunning)
+      return
+    // The app's own menu replaces any open card, as another app's would.
+    close()
+    hideTooltipFor(anchorItem)
+    // Process.running changes after startup. Claim the request before a second click.
+    contextMenuRunning = true
+    contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", contextMenuCommand, id]
+    contextMenuHelper.running = true
+  }
+
+  Process {
+    id: contextMenuHelper
+    onRunningChanged: if (!running)
+      root.contextMenuRunning = false
+    onExited: function (exitCode, exitStatus) {
+      if (exitCode !== 0 || exitStatus !== 0)
+        console.warn("foamy.tray: context menu helper failed (exit " + exitCode + ", status " + exitStatus + ")")
+    }
+  }
+
+  Component.onDestruction: contextMenuHelper.running = false
+
+  // The card for an app's DBusMenu (right-click, Tab, and the apps whose
+  // left-click opens their menu). Nothing opens without a menu handle.
   function openTrayMenu(item, anchorItem) {
     if (!item || !item.menu)
       return
@@ -568,7 +615,7 @@ BarWidget {
         root.hostBar.hideTooltip(trayItemRoot)
       onPressed: function (mouse) {
         if (mouse.button === Qt.RightButton) {
-          trayItemRoot.displayMenu()
+          root.openContextMenu(trayItemRoot.modelData, trayItemRoot)
           mouse.accepted = true
         }
       }

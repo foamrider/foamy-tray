@@ -335,4 +335,15 @@ test("a huge icon URL is refused before any work on it", () => {
   assert.equal(Model.iconIsSymbolic("image://icon/list-add"), false)
 })
 
+test("only a bounded, printable tray Id reaches the context-menu helper", () => {
+  assert.equal(Model.contextMenuId({ id: "wine-0x200d4-0" }), "wine-0x200d4-0")
+  assert.equal(Model.contextMenuId({ id: "-x" }), "-x")
+  const atBound = "a".repeat(Model.CONTEXT_MENU_ID_MAX)
+  assert.equal(Model.contextMenuId({ id: atBound }), atBound)
+  assert.equal(Model.contextMenuId({ id: atBound + "a" }), "")
+  for (const id of ["", "a\nb", "a\u0000b", "tab\t", "del\u007f", "c1\u009b", 7, null, undefined])
+    assert.equal(Model.contextMenuId({ id }), "", JSON.stringify(id))
+  assert.equal(Model.contextMenuId(null), "")
+})
+
 console.log("RESULT: " + passed + " tray model tests passed")
