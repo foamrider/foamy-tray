@@ -396,6 +396,12 @@ def poll_discord():
 
 def poll_menu_peers():
     lines = status_file.read_text().splitlines()
+    if lines[13:14] == ["fill-registry"] and not passive_fillers:
+        # Add passive registrations without adding bar buttons.
+        for index in range(54):
+            item = Item(f"/org/foamy/Filler{index}", f"filler-{index}", "Passive", 14, None, pixmap=False)
+            passive_fillers.append(item)
+            item.poll()
     for index, path in ((11, "/org/foamy/MenuApp"), (12, "/org/foamy/MenuPeer")):
         fields = lines[index].split() if len(lines) > index else []
         item = menu_peers.get(index)
@@ -418,6 +424,7 @@ def poll_menu_peers():
 
 
 menu_peers = {}
+passive_fillers = []
 GLib.timeout_add(50, poll_menu_peers)
 discord = None
 GLib.timeout_add(50, poll_discord)

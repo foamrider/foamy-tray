@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import Quickshell.Services.SystemTray
 import "plugin" as Plugin
 import "plugin/kit"
 import "plugin/TrayModel.js" as TrayModel
@@ -44,7 +45,12 @@ Window {
     height: Math.min(implicitHeight, scene.height - 16)
     pageSize: 2
     previewEntries: scene.sample
-    onTrigger: entry => scene.actions.push(entry.text)
+    onTrigger: entry => {
+      if (entryModel)
+        entry.triggered()
+      else
+        scene.actions.push(entry.text)
+    }
     onEnter: (entry, title) => scene.actions.push(title)
     onDismiss: scene.actions.push("dismiss")
     onSwitchMenu: direction => scene.actions.push(direction)
@@ -158,9 +164,57 @@ Window {
     key(Qt.Key_Space)
     check(actions.join() === "Preferences,About,-1,dismiss,Run", "navigation skips the blocked submenu and can activate its sibling")
     capture("depth", function () {
-      console.log("FOAMY DONE")
-      Qt.quit()
+      menu.depth = 0
+      menu.height = scene.height - 16
+      menu.reset()
+      menu.pageSize = TrayModel.MENU_PAGE_MAX
+      menu.entryModel = opener.children
+      Qt.callLater(scene.afterNativeLayout)
     })
+  }
+
+  QsMenuOpener {
+    id: opener
+    menu: SystemTray.items.values[0]?.menu ?? null
+  }
+
+  Connections {
+    target: opener.children
+    function onValuesChanged() {
+      if (menu.entryModel)
+        Qt.callLater(scene.afterNativeLayout)
+    }
+  }
+
+  property bool testedFullMenu: false
+  function afterNativeLayout() {
+    // Deliver pointer events after Qt has positioned the new rows and pager.
+    scene.contentItem.grabToImage(scene.nativePages)
+  }
+  function nativePages() {
+    try {
+      const count = opener.children.rowCount()
+      if (!testedFullMenu && count === 129) {
+        testedFullMenu = true
+        const checkPage = (first, last) => {
+          const rows = labels(menu)
+          check(rows.length === last - first + 1 && rows.every((label, i) => label === "Action " + (first + i)), "expected D-Bus actions " + first + " through " + last + ", found " + rows)
+        }
+        checkPage(1, 64)
+        click("Next page")
+        checkPage(65, 128)
+        click("Next page")
+        checkPage(129, 129)
+        click("Action 129")
+      } else if (testedFullMenu && count === 65) {
+        check(labels(menu).join() === "Action 65" && find(menu, "Previous page")?.enabled && find(menu, "Next page")?.enabled === false, "shrinking on page three selects the new last page: " + labels(menu))
+        console.log("FOAMY DONE")
+        Qt.quit()
+      }
+    } catch (err) {
+      console.log("FOAMY FAIL", String(err))
+      Qt.quit()
+    }
   }
 
   property bool started: false

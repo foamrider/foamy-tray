@@ -1729,6 +1729,14 @@ ShellRoot {
     case 118:
       if (!test.settle(() => test.nativeSource(t, "discord_status_icon_1") === test.firstDiscordSource, "a new Discord owner reusing the Id draws its own frame"))
         break
+      status.setText("Active\n".repeat(10) + "Active first\n\n\nfill-registry\n")
+      break
+    case 119:
+      if (!test.settle(() => SystemTray.items.values.length === 65, "the watcher has 65 registered apps including passive items"))
+        break
+      helperMode.setText("delay")
+      test.clickIcon(test.appIndex(t, "foamy-plain"), Qt.RightButton)
+      test.check(!t.contextMenuRunning, "65 registered apps: the click starts no menu helper")
       test.finish()
       break
     }

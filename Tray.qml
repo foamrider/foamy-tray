@@ -220,6 +220,8 @@ BarWidget {
   function ownsAppMenu(request) {
     if (!request || !request.item || request.item.status === Status.Passive || request.item.id !== request.id)
       return false
+    if (SystemTray.items.rowCount() > 64)
+      return false
     const registered = SystemTray.items.values
     return registered.indexOf(request.item) >= 0 && !registered.some(peer => peer !== request.item && peer.id === request.id)
   }
