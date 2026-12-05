@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import runpy
 import select
 import shutil
 import signal
@@ -12,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import dbus
 import dbus.service
@@ -74,20 +72,6 @@ def serve(root, peer=False):
     GLib.MainLoop().run()
     for endpoint in endpoints:
         endpoint.remove_from_connection()
-
-
-def run_helper(root, wanted, helper):
-    # Run the shipped entry point, including all limits, while mapping only
-    # its two display queries to fixture programs. Never contact a display.
-    original = subprocess.Popen
-
-    def start(argv, **kwargs):
-        tools = {"/usr/bin/hyprctl": root / "hyprctl", "/usr/bin/xrandr": root / "xrandr"}
-        return original([tools[argv[0]], *argv[1:]], **kwargs)
-
-    sys.argv = [str(helper), wanted]
-    with patch.object(subprocess, "Popen", start):
-        runpy.run_path(str(helper), run_name="__main__")
 
 
 def stop(proc):
@@ -178,7 +162,7 @@ class MenuTest(unittest.TestCase):
 
     def launch(self, wanted, confirm=True):
         proc = subprocess.Popen(
-            [PYTHON, "-I", str(THIS), "run", str(self.root), wanted, str(HELPER)],
+            [PYTHON, "-I", str(THIS.with_name("app_menu_display.py")), str(self.root), str(HELPER), wanted],
             env=self.env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -330,7 +314,5 @@ class MenuTest(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("serve", "peer"):
         serve(Path(sys.argv[2]), peer=sys.argv[1] == "peer")
-    elif len(sys.argv) == 5 and sys.argv[1] == "run":
-        run_helper(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
     else:
         unittest.main()
