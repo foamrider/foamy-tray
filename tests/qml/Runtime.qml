@@ -1282,6 +1282,7 @@ ShellRoot {
       }, "a failing helper ends"))
         break
       test.check(!t.trayMenuOpen && !t.menuPopup.open, "a failing helper opens no menu card")
+      test.check(t.trayAnchor(test.plain).tooltipText() === FoamyI18n.t("Could not open this app’s menu."), "the clicked icon explains a failed menu request")
       helperMode.setText("")
       // Omarchy 4.5 has no helper: the start fails. A deadline past the
       // settle time shows that the failure itself ends the run.
@@ -1737,6 +1738,7 @@ ShellRoot {
       helperMode.setText("delay")
       test.clickIcon(test.appIndex(t, "foamy-plain"), Qt.RightButton)
       test.check(!t.contextMenuRunning, "65 registered apps: the click starts no menu helper")
+      test.check(test.anchorFor(t, "foamy-plain").tooltipText() === FoamyI18n.t("This menu is unavailable with more than 64 registered tray items."), "the clicked icon explains the registration limit")
       test.finish()
       break
     }
