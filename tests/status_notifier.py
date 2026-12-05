@@ -1,4 +1,4 @@
-"""Synthetic tray apps for tests/runtime.py: four with DBusMenus, six without.
+"""Synthetic tray apps for tests/runtime.py: synthetic StatusNotifierItems and DBusMenus.
 
 Runs only on the private bus that tests/runtime.py gets from the foamy-kit
 harness; it refuses to start on any other bus.
@@ -10,7 +10,7 @@ NeedsAttention), line 2 the second app's, line 3 a Spotify-like app's that
 hides to the tray, line 4 an app without a DBusMenu, line 5 a Steam-like app
 that the tray draws as a glyph, line 6 an app whose tray icon names a file by
 its path, line 7 an app whose tray icon is a file in its own icon directory,
-line 8 WARP with a theme icon, line 9 WARP, and line 10 1Password. WARP's line accepts the
+line 8 WARP with a theme icon, line 9 WARP, line 10 1Password, and line 11 Discord. WARP's line accepts the
 current icon basename after the status. Menu and item actions go to the events file.
 """
 
@@ -127,6 +127,7 @@ class Menu(dbus.service.Object):
         pass
 
 
+DISCORD_ID = "discord_status_icon_1"
 PASSWORD_ID = "1Password_status_icon_2"
 bus.request_name("org.foamy.TrayFixture")
 PASSWORD_BUS = dbus.service.BusName(f"org.freedesktop.StatusNotifierItem-{os.getpid()}-2", bus=bus)
@@ -145,8 +146,10 @@ class Item(dbus.service.Object):
         icon_theme_path="",
         pixmap=True,
         icon_dir=None,
+        connection=bus,
     ):
-        super().__init__(bus, path)
+        super().__init__(connection, path)
+        self.bus = connection
         self.path = path
         self.item_id = item_id
         self.title = title
@@ -163,6 +166,7 @@ class Item(dbus.service.Object):
         self.menu_path = menu.path if menu else None
         self.status = "Passive"
         self.registered = False
+        self.id_readers = set()
 
     @dbus.service.method(PROPS, in_signature="s", out_signature="a{sv}")
     def GetAll(self, interface):
@@ -186,8 +190,16 @@ class Item(dbus.service.Object):
             props["IconThemePath"] = self.icon_theme_path
         return props
 
-    @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
-    def Get(self, interface, key):
+    @dbus.service.method(PROPS, in_signature="ss", out_signature="v", sender_keyword="sender")
+    def Get(self, interface, key, sender):
+        # A native reader pins Id and IconPixmap on the same connection.
+        # Count its reads separately from Quickshell's own property refresh.
+        if self.item_id == DISCORD_ID:
+            if key == "Id":
+                self.id_readers.add(sender)
+            elif key == "IconPixmap" and sender in self.id_readers:
+                self.record("pixmap-" + self.frame)
+                self.id_readers.discard(sender)
         return self.GetAll(interface)[key]
 
     def record(self, method):
@@ -217,7 +229,7 @@ class Item(dbus.service.Object):
     def poll(self):
         if not self.registered:
             try:
-                watcher = bus.get_object("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher")
+                watcher = self.bus.get_object("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher")
                 address = PASSWORD_BUS.get_name() if self.item_id == PASSWORD_ID else self.path
                 watcher.RegisterStatusNotifierItem(address, dbus_interface="org.kde.StatusNotifierWatcher")
                 self.registered = True
@@ -226,11 +238,13 @@ class Item(dbus.service.Object):
         lines = status_file.read_text().split("\n") if status_file.exists() else []
         fields = lines[self.line].split() if len(lines) > self.line else []
         status = fields[0] if fields else "Passive"
-        if self.item_id == PASSWORD_ID:
+        if self.item_id in (PASSWORD_ID, DISCORD_ID):
             frame = fields[1] if len(fields) > 1 else "first"
             if self.frame != frame:
                 self.frame = frame
                 pixel = bytes([255, 125, 90, 210] if frame == "first" else [128, 40, 160, 200])
+                if self.item_id == DISCORD_ID:
+                    pixel = bytes([255, 80, 100, 230] if frame == "first" else [255, 200, 70, 65])
                 data = pixel * 256 if frame != "invalid" else b"short"
                 self.pixmap = dbus.Array([(16, 16, dbus.ByteArray(data))], signature="(iiay)")
                 self.NewIcon()
@@ -306,7 +320,15 @@ items = [
     Item("/org/foamy/Two", "asterisk", "Second app", 1, second_menu, "<b>Second</b> " + "A" * 20000 + "\nline" * 60),
     Item("/org/foamy/Spotify", "spotify-client", "spotify", 2, spotify_menu),
     Item("/org/foamy/Plain", "foamy-plain", "Plain app", 3, None),
-    Item("/org/foamy/Steam", "steam", "Steam", 4, steam_menu, icon_name=str(CLIENT_ICONS / "glyph-icon.png")),
+    Item(
+        "/org/foamy/Steam",
+        "steam",
+        "Steam",
+        4,
+        steam_menu,
+        icon_name=str(CLIENT_ICONS / "glyph-icon.png"),
+        pixmap=False,
+    ),
     # Tray icons that name a file: by its path, and by a name that only the
     # app's own icon directory (IconThemePath) has.
     Item(
@@ -316,6 +338,7 @@ items = [
         5,
         None,
         icon_name=str(CLIENT_ICONS / "path-icon.png"),
+        pixmap=False,
     ),
     Item(
         "/org/foamy/DirIcon",
@@ -325,6 +348,7 @@ items = [
         None,
         icon_name="foamy-dir-icon",
         icon_theme_path=str(CLIENT_ICONS),
+        pixmap=False,
     ),
     Item("/StatusNotifierItem", PASSWORD_ID, "Spotify", 9, spotify_menu),
     Item("/org/foamy/Themed", "warp-themed", "warp-taskbar", 7, None, icon_name="plus"),
@@ -339,6 +363,33 @@ items = [
         icon_dir=CLIENT_ICONS,
     ),
 ]
+# These deferred icons can be displayed by Qt but exceed the reader's size limit.
+for item in items:
+    if item.item_id in ("asterisk", "foamy-plain"):
+        item.pixmap = dbus.Array([(257, 1, dbus.ByteArray(bytes(257 * 4)))], signature="(iiay)")
 for item in items:
     GLib.timeout_add(50, item.poll)
+
+
+def poll_discord():
+    # Closing the private connection unregisters this SNI. A later launch
+    # uses the same Id and path on a new bus owner, as a real restart does.
+    global discord
+    lines = status_file.read_text().splitlines()
+    state = lines[10].split() if len(lines) > 10 else []
+    if not state or state[0] == "Gone":
+        if discord:
+            discord.remove_from_connection()
+            discord.bus.close()
+            discord = None
+    else:
+        if discord is None:
+            connection = dbus.bus.BusConnection(os.environ["FOAMY_TRAY_PRIVATE_BUS"])
+            discord = Item("/org/foamy/Discord", DISCORD_ID, "Discord", 10, None, connection=connection)
+        discord.poll()
+    return True
+
+
+discord = None
+GLib.timeout_add(50, poll_discord)
 GLib.MainLoop().run()

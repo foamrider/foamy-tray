@@ -1,7 +1,6 @@
-"""Print a base64 PNG from the registered 1Password SNI's ARGB bytes."""
+"""Print a base64 PNG from a registered SNI's ARGB bytes."""
 
 import base64
-import re
 import resource
 import signal
 import struct
@@ -10,13 +9,9 @@ import zlib
 
 import dbus
 
-ITEM_ID = re.compile(r"1Password_status_icon_([1-9][0-9]{0,9})")
 ITEM_PATH = "/StatusNotifierItem"
 WATCHER = "org.kde.StatusNotifierWatcher"
 SNI = "org.kde.StatusNotifierItem"
-REGISTRATION = re.compile(
-    r"org\.freedesktop\.StatusNotifierItem-[1-9][0-9]{0,9}-([1-9][0-9]{0,9})(?:/StatusNotifierItem)?"
-)
 
 
 def prop(bus, owner, path, interface, key):
@@ -26,24 +21,27 @@ def prop(bus, owner, path, interface, key):
 
 
 def native_frames(bus, item_id):
-    generation = ITEM_ID.fullmatch(item_id)
-    if not generation:
+    if not 1 <= len(item_id) <= 255 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in item_id):
         raise ValueError("invalid tray ID")
     registrations = prop(
         bus, bus.get_name_owner(WATCHER), "/StatusNotifierWatcher", WATCHER, "RegisteredStatusNotifierItems"
     )
     if not isinstance(registrations, dbus.Array) or registrations.signature != "s" or len(registrations) > 64:
         raise ValueError("invalid registrations")
-    owner = None
+    endpoint = None
     for entry in registrations:
-        registration = REGISTRATION.fullmatch(entry) if len(entry) <= 100 else None
-        if not registration or registration[1] != generation[1]:
-            continue
-        # Pin both property reads to the same connection across an app restart.
+        if len(entry) > 1024:
+            raise ValueError("oversized registration")
+        service, slash, suffix = entry.partition("/")
+        path = "/" + suffix if slash else ITEM_PATH
+        dbus.validate_bus_name(service)
+        dbus.validate_object_path(path)
+        # The watcher can register a service or a connection and object path.
+        # Pin the ID and pixmap reads to one connection and the exact same path.
         candidate = None
         try:
-            candidate = bus.get_name_owner(entry.split("/", 1)[0])
-            registered_id = prop(bus, candidate, ITEM_PATH, SNI, "Id")
+            candidate = service if service.startswith(":") else bus.get_name_owner(service)
+            registered_id = prop(bus, candidate, path, SNI, "Id")
         except dbus.DBusException as error:
             # Ignore registrations that have disappeared or expose no SNI Id.
             if error.get_dbus_name() in (
@@ -65,12 +63,12 @@ def native_frames(bus, item_id):
                 continue
             raise
         if registered_id == item_id:
-            if owner is not None:
+            if endpoint is not None:
                 raise ValueError("ambiguous tray ID")
-            owner = candidate
-    if owner is None:
+            endpoint = (candidate, path)
+    if endpoint is None:
         raise ValueError("tray item unavailable")
-    return prop(bus, owner, ITEM_PATH, SNI, "IconPixmap")
+    return prop(bus, *endpoint, SNI, "IconPixmap")
 
 
 def encode(frames):

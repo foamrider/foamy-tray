@@ -23,10 +23,12 @@ run() {
 skip() { echo "SKIP $*"; }
 run node tests/tray-model.test.js
 run node tests/i18n.test.js
-run /usr/bin/python3 -I tests/onepassword-pixmap.py
+run /usr/bin/python3 -I tests/tray-pixmap.py
+run /usr/bin/python3 -I tests/app-menu.py
 if ((ci || fast)); then
   skip "tests/runtime.py: offscreen Quickshell with the host bar"
 else
+  run python3 -I tests/menu-bounds.py
   run python3 -I tests/runtime.py
 fi
 exit $status

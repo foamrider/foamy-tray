@@ -75,14 +75,17 @@ function appWindow(app, windows) {
   return found
 }
 
-// Index of the menu entry that shows the app's window, or -1.
-function showWindowEntry(app, entries) {
-  if (!app) return -1
-  for (var i = 0; i < (entries || []).length; i++) {
-    var entry = entries[i] || {}
-    if (!entry.isSeparator && entry.enabled !== false && canScanLabel(entry.text) && text(entry.text) === app.showEntry) return i
+// Read at click time. Spotify's show action is normally near the start of
+// its menu. Later actions remain reachable in the paged menu.
+var MENU_PAGE_MAX = 64
+
+function showWindowEntry(app, count, entryAt) {
+  if (!app) return null
+  for (var i = 0; i < Math.min(count, MENU_PAGE_MAX); i++) {
+    var entry = entryAt(i)
+    if (entry && !entry.isSeparator && entry.enabled !== false && canScanLabel(entry.text) && text(entry.text) === app.showEntry) return entry
   }
-  return -1
+  return null
 }
 
 // A glyph from the widget's `glyphs` setting in shell.json: an object from
@@ -101,21 +104,12 @@ function customGlyph(item, glyphs) {
   return ""
 }
 
-// Theme-aware Nerd Font glyphs for low-contrast tray bitmaps; the user's
-// `glyphs` setting wins over the built-in ones.
-function replacementGlyph(item, glyphs) {
-  var custom = customGlyph(item, glyphs)
-  if (custom !== "") return custom
+// App-specific marks keep the slot recognizable when no safe image is available.
+function fallbackGlyph(item) {
   var kind = appKind(item)
   if (kind === "steam") return "\u{f1b6}"
   if (kind === "remmina") return "\u{eb3a}"
   if (kind === "chatgpt") return "\u{ec81}"
-  return ""
-}
-
-// Choose a mark only when the tray has no safe image to draw.
-function fallbackGlyph(item) {
-  var kind = appKind(item)
   if (kind === "warp") return "\u{e792}"
   return String(item && item.icon || "").startsWith("image://qspixmap/") ? "\u{f2d0}" : ""
 }
@@ -201,6 +195,7 @@ function iconIsSymbolic(icon) {
 // QQuickText shapes it. Line breaks and the whitespace around them fold into
 // one space; tabs and form feeds become spaces. Scanning stops at
 // MENU_LABEL_SCAN_MAX code units so a megabyte label cannot stall the UI thread.
+var MENU_DEPTH_MAX = 8
 var MENU_LABEL_MAX = 200
 var MENU_LABEL_SCAN_MAX = 8192
 
@@ -332,14 +327,12 @@ function adjacentMenu(hasMenu, current, direction) {
   return -1
 }
 
-// The Id omarchy-tray-context-menu (Omarchy 4.6) finds an item by. The app
-// chooses it, so only a bounded Id without control characters reaches the
-// helper's argv; "" means none does.
-var CONTEXT_MENU_ID_MAX = 255
+// Both helpers match an SNI by its bounded, printable Id.
+var ITEM_ID_MAX = 255
 
-function contextMenuId(item) {
+function itemId(item) {
   var id = item ? item.id : ""
-  if (typeof id !== "string" || id.length === 0 || id.length > CONTEXT_MENU_ID_MAX) return ""
+  if (typeof id !== "string" || id.length === 0 || id.length > ITEM_ID_MAX) return ""
   for (var i = 0; i < id.length; i++) {
     var code = id.charCodeAt(i)
     if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return ""
@@ -354,7 +347,6 @@ if (typeof module !== "undefined") {
     appWindow: appWindow,
     showWindowEntry: showWindowEntry,
     customGlyph: customGlyph,
-    replacementGlyph: replacementGlyph,
     fallbackGlyph: fallbackGlyph,
     primaryClickOpensMenu: primaryClickOpensMenu,
     warpState: warpState,
@@ -363,12 +355,14 @@ if (typeof module !== "undefined") {
     iconSource: iconSource,
     iconIsSymbolic: iconIsSymbolic,
     ICON_URL_MAX: ICON_URL_MAX,
+    MENU_DEPTH_MAX: MENU_DEPTH_MAX,
+    MENU_PAGE_MAX: MENU_PAGE_MAX,
     MENU_LABEL_MAX: MENU_LABEL_MAX,
     menuLabel: menuLabel,
     hiddenRows: hiddenRows,
     cursorStops: cursorStops,
     adjacentMenu: adjacentMenu,
-    CONTEXT_MENU_ID_MAX: CONTEXT_MENU_ID_MAX,
-    contextMenuId: contextMenuId
+    ITEM_ID_MAX: ITEM_ID_MAX,
+    itemId: itemId
   }
 }

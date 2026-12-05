@@ -11,7 +11,7 @@ host's plugins/bar/Bar.qml is loaded with its PanelWindow swapped for
 tests/qml/FakeBarWindow.qml; everything else is the host's code. Bar helper
 commands (omarchy-bar …) resolve to no-op stubs, no host script or binary is
 run. Each run gets the harness's private D-Bus session (foamy-kit 0.2.0):
-ten synthetic apps (tests/status_notifier.py) provide tray items and
+synthetic apps (tests/status_notifier.py) provide tray items and
 DBusMenus there, and the desktop's tray is never seen or touched.
 
 FOAMY_TRAY_KEEP=1 keeps the run directory (log, events) after a pass.
@@ -29,6 +29,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -42,6 +43,7 @@ STUBS = ("omarchy-bar", "omarchy-bar-text-color", "omarchy-shell", "omarchy", "h
 # events file; the helper-mode file makes it fail, hang until stopped, or
 # hang and ignore SIGTERM.
 FAKE_CONTEXT_MENU = """#!/bin/sh
+[ "$(cat "$FOAMY_TRAY_HELPER_MODE")" = missing ] && exit 127
 printf 'helper %s\\n' "$*" >> "$FOAMY_TRAY_EVENTS"
 case $(cat "$FOAMY_TRAY_HELPER_MODE" 2>/dev/null) in
   delay|release)
@@ -223,6 +225,10 @@ def rendered_icon_problems(out_dir):
         # Qt composites premultiplied pixels. Unpremultiplication can round RGB by one.
         if any(abs(a - b) > 1 for a, b in zip(actual, expected, strict=True)):
             problems.append(f"native 1Password {frame} centre pixel {actual}, expected {expected}")
+    for frame, expected in (("first", (80, 100, 230, 255)), ("second", (200, 70, 65, 255))):
+        _, actual = icon_pixels(Path(out_dir) / f"discord-{frame}.png")
+        if actual != expected:
+            problems.append(f"native Discord {frame} centre pixel {actual}, expected {expected}")
     return problems
 
 
@@ -300,7 +306,8 @@ def run_host(harness, host_name, shots, theme, plugin, shell_path=PLUGIN / "test
         plugin=plugin,
         theme=theme,
         prefix=f"foamy-tray-runtime-{host_name}-",
-        fakebin={name: "#!/bin/sh\nexit 0\n" for name in STUBS} | {"omarchy-tray-context-menu": FAKE_CONTEXT_MENU},
+        fakebin={name: "#!/bin/sh\nexit 0\n" for name in STUBS}
+        | {"fixture-tray-menu": FAKE_CONTEXT_MENU, "omarchy-tray-context-menu": FAKE_CONTEXT_MENU},
     )
     build_hostbar(run.host, run.root / "hostbar")
     (run.base / "menu-image.png").write_bytes(png((90, 160, 255, 255)))
@@ -423,10 +430,21 @@ def main():
     sys.path.insert(0, str(KIT / "preview"))
     import harness
 
-    results = [
-        run_host(harness, host, args.shots, args.theme, Path(args.plugin).resolve(), args.shell)
-        for host in harness.available_hosts(what="tray runtime")
-    ]
+    # Only substitute the app-drawn menu endpoint. The real helper is tested
+    # on a private bus with synthetic compositor replies by tests/app-menu.py.
+    with tempfile.TemporaryDirectory(prefix="foamy-tray-fixture-") as fixture:
+        staged = Path(fixture) / "plugin"
+        shutil.copytree(
+            Path(args.plugin).resolve(), staged, ignore=shutil.ignore_patterns(".git", "__pycache__", "out")
+        )
+        if (staged / "app-menu.py").is_file():
+            (staged / "app-menu.py").write_text(
+                'import os, sys\nos.execvp("fixture-tray-menu", ["fixture-tray-menu", *sys.argv[1:]])\n'
+            )
+        results = [
+            run_host(harness, host, args.shots, args.theme, staged, args.shell)
+            for host in harness.available_hosts(what="tray runtime")
+        ]
     return 0 if all(results) else 1
 
 
