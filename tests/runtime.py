@@ -54,7 +54,7 @@ case $(cat "$FOAMY_TRAY_HELPER_MODE" 2>/dev/null) in
     trap '' TERM
     printf 'lookup ready %s\\n' "$1" >> "$FOAMY_TRAY_EVENTS"
     while [ "$(cat "$FOAMY_TRAY_HELPER_MODE")" = delay ]; do sleep 0.02; done
-    exec /usr/bin/python3 -I "$FOAMY_TRAY_MENU_FIXTURE" run "$FOAMY_TRAY_DISPLAY_TOOLS" "$1" "$FOAMY_TRAY_REAL_MENU"
+    exec /usr/bin/python3 -I "$FOAMY_TRAY_MENU_FIXTURE" "$FOAMY_TRAY_DISPLAY_TOOLS" "$FOAMY_TRAY_REAL_MENU" "$1"
     ;;
   fail) exit 1 ;;
   hang)
@@ -318,7 +318,7 @@ def run_host(harness, host_name, shots, theme, plugin, shell_path=PLUGIN / "test
     run.env.update(
         {
             "FOAMY_TRAY_STATUS": str(status),
-            "FOAMY_TRAY_MENU_FIXTURE": str(PLUGIN / "tests/app-menu.py"),
+            "FOAMY_TRAY_MENU_FIXTURE": str(PLUGIN / "tests/app_menu_display.py"),
             "FOAMY_TRAY_DISPLAY_TOOLS": str(run.base),
             "FOAMY_TRAY_REAL_MENU": str(plugin.parent / "real-app-menu.py"),
             "FOAMY_TRAY_EVENTS": str(events),
