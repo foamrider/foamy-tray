@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import Quickshell.Services.SystemTray
 import Quickshell.Io
 import "harness"
 import "plugin" as Plugin
@@ -31,6 +32,10 @@ Window {
   // Sample the rendered center of each tray icon on the private offscreen window.
   IpcHandler {
     target: "artwork"
+    function hideBars(): void {
+      first.visible = false
+      second.visible = false
+    }
     function state(id: string): string {
       const frames = [first, second].map(widget => {
         const index = widget.trayItems.findIndex(item => item.id === id)
@@ -43,6 +48,7 @@ Window {
         return [image.red(x, y), image.green(x, y), image.blue(x, y)]
       })
       return JSON.stringify({
+        items: SystemTray.items.values.map(item => item.id),
         frames: frames,
         busy: !!first.pixmaps?.reading
       })

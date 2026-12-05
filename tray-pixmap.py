@@ -112,13 +112,39 @@ def encode(frames):
     return base64.b64encode(png).decode("ascii")
 
 
+def watch_membership():
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    bus = dbus.SessionBus(mainloop=DBusGMainLoop())
+    loop = GLib.MainLoop()
+
+    def changed(_value):
+        print("changed", flush=True)
+
+    for member in ("StatusNotifierItemRegistered", "StatusNotifierItemUnregistered"):
+        bus.add_signal_receiver(changed, member, WATCHER, WATCHER, "/StatusNotifierWatcher")
+    # The initial owner callback triggers a fresh read after both match rules
+    # are installed. Later owner changes also replace the registration list.
+    bus.watch_name_owner(WATCHER, changed)
+    # Quickshell owns stdin. A shell exit must also release this subscription.
+    GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_HUP, lambda *_: loop.quit())
+    signal.alarm(0)
+    loop.run()
+
+
 if __name__ == "__main__":
     # libdbus buffers the reply before Python sees its signature. Bound this
-    # one-shot reader before connecting, including malformed and oversized replies.
+    # reader before connecting. The optional GLib listener needs additional mapping space.
+    watching = sys.argv[1:] == ["--watch-membership"]
+    limit = (96 if watching else 48) << 20
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_AS, (48 << 20, 48 << 20))
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     signal.alarm(2)
     try:
+        if watching:
+            watch_membership()
+            sys.exit(0)
         if len(sys.argv) != 3 or sys.argv[2] not in ("normal", "attention", "attention-only"):
             sys.exit(1)
         print(encode(native_frames(dbus.SessionBus(), sys.argv[1], sys.argv[2])))

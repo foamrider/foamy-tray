@@ -46,15 +46,32 @@ QtObject {
   property var entries: []
   property var reading: null
 
+  readonly property var helper: ["/usr/bin/python3", "-I", decodeURIComponent(Qt.resolvedUrl("tray-pixmap.py").toString().replace(/^file:\/\//, ""))]
   property int membershipRevision: 0
   property int readMembership: 0
 
   readonly property Connections registrations: Connections {
     target: SystemTray.items
     function onValuesChanged() {
-      root.membershipRevision++
-      root.schedule()
+      root.membershipChanged()
     }
+  }
+
+  function membershipChanged() {
+    membershipRevision++
+    schedule()
+  }
+
+  // A registration can leave before Quickshell publishes the item. Only the
+  // shared reader needs a watcher, and only while discovery is inconclusive.
+  readonly property Process watcher: Process {
+    running: root.entries.some(e => e.retryAfter !== undefined)
+    command: root.helper.concat(["--watch-membership"])
+    stdinEnabled: true
+    stdout: SplitParser {
+      onRead: root.membershipChanged()
+    }
+    Component.onDestruction: running = false
   }
 
   function imageFor(item) {
@@ -100,7 +117,7 @@ QtObject {
       if (next) {
         root.readMembership = root.membershipRevision
         root.reading = next
-        root.reader.exec(["/usr/bin/python3", "-I", decodeURIComponent(Qt.resolvedUrl("tray-pixmap.py").toString().replace(/^file:\/\//, "")), next.id, next.mode])
+        root.reader.exec(root.helper.concat([next.id, next.mode]))
       }
     }
   }
@@ -114,7 +131,7 @@ QtObject {
         revision: e.revision,
         mode: e.mode,
         retryAfter: retryAfter,
-        image: frame
+        image: retryAfter === undefined ? frame : e.image
       } : e)
     reading = null
     schedule()

@@ -28,7 +28,7 @@ def pixmap(rgb):
 
 
 class Item(dbus.service.Object):
-    def __init__(self, address, item_id, attention=None):
+    def __init__(self, address, item_id, attention=None, *, stall_initial=False):
         self.bus = dbus.bus.BusConnection(address)
         super().__init__(self.bus, PATH)
         self.item_id = item_id
@@ -37,7 +37,9 @@ class Item(dbus.service.Object):
         self.attention = attention
         self.hold_frame = False
         self.release_frame = None
-        self.silent = False
+        self.stall_initial = stall_initial
+        self.initial_reads = 0
+        self.silent = stall_initial
         self.silent_reads = 0
         self.frame_reads = []
         self.readers = set()
@@ -45,8 +47,7 @@ class Item(dbus.service.Object):
             WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem", "s", (PATH,), timeout=1
         )
 
-    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
-    def GetAll(self, interface):
+    def properties(self):
         return {
             "Id": self.item_id,
             "Title": self.item_id,
@@ -55,6 +56,14 @@ class Item(dbus.service.Object):
             "IconPixmap": pixmap(self.color),
             "AttentionIconPixmap": pixmap(self.attention),
         }
+
+    @dbus.service.method(
+        dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}", async_callbacks=("reply", "error")
+    )
+    def GetAll(self, interface, reply, error):
+        self.initial_reads += 1
+        if not self.stall_initial:
+            reply(self.properties())
 
     @dbus.service.method(
         dbus.PROPERTIES_IFACE,
@@ -73,9 +82,9 @@ class Item(dbus.service.Object):
         elif sender in self.readers and key in ("IconPixmap", "AttentionIconPixmap"):
             self.frame_reads.append(key)
             if self.hold_frame:
-                self.release_frame = lambda: reply(self.GetAll(interface)[key])
+                self.release_frame = lambda: reply(self.properties()[key])
                 return
-        props = self.GetAll(interface)
+        props = self.properties()
         if key in props:
             reply(props[key])
         else:
@@ -101,24 +110,40 @@ def exercise(run):
     sockets = Path(run.env["XDG_RUNTIME_DIR"]) / "quickshell/by-id"
     (instance,) = sockets.iterdir()
 
+    def ipc(*args):
+        return subprocess.run(
+            ["qs", "ipc", "-i", instance.name, "call", "artwork", *args],
+            env=run.env,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=True,
+        ).stdout
+
+    def listeners():
+        rules = bus.call_blocking(
+            dbus.BUS_DAEMON_NAME,
+            dbus.BUS_DAEMON_PATH,
+            "org.freedesktop.DBus.Debug.Stats",
+            "GetAllMatchRules",
+            "",
+            (),
+            timeout=1,
+        )
+        return {name for name, matches in rules.items() if any(WATCHER in rule for rule in matches)}
+
     def wait(item, predicate, message):
         def observed():
             context = GLib.MainContext.default()
             while context.pending():
                 context.iteration(False)
-            response = subprocess.run(
-                ["qs", "ipc", "-i", instance.name, "call", "artwork", "state", item.item_id],
-                env=run.env,
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=True,
-            )
-            state = json.loads(response.stdout)
-            return predicate(state["frames"], state["busy"])
+            state = json.loads(ipc("state", item.item_id))
+            return state if predicate(state["frames"], state["busy"]) else None
 
-        if not harness.wait_for(observed, timeout=5):
+        state = harness.wait_for(observed, timeout=5)
+        if not state:
             raise AssertionError(message)
+        return state
 
     def shows(item, color, message):
         wait(item, lambda frames, busy: frames == [color, color] and not busy, message)
@@ -162,21 +187,58 @@ def exercise(run):
         "missing attention pixels should fall back to normal pixels on both widgets",
     )
 
-    peer = Item(address, "silent-peer")
-    shows(peer, RED, "the peer must be known to the tray before it becomes silent")
-    peer.silent = True
-    cached.frame_reads.clear()
-    target.color = BLUE
+    host_listeners = listeners()
+
+    def recover(stall_initial, subscribed):
+        peer = Item(address, "silent-peer", stall_initial=stall_initial)
+        if stall_initial:
+            wait(
+                peer, lambda frames, busy: peer.initial_reads, "Quickshell should request the peer's initial properties"
+            )
+        else:
+            shows(peer, RED, "the peer must be known to the tray before it becomes silent")
+            peer.silent = True
+        before = target.color
+        cached.frame_reads.clear()
+        target.frame_reads.clear()
+        target.color = BLUE if before == RED else RED
+        target.NewIcon()
+        settled = wait(
+            target,
+            lambda frames, busy: peer.silent_reads and not busy,
+            "discovery should finish even while a registered peer is silent",
+        )
+        assert not target.frame_reads, "discovery must establish a unique Id before reading artwork"
+        if stall_initial:
+            assert sorted(settled["items"]) == ["ordinary", "steam"], settled["items"]
+        if subscribed:
+            wait(
+                target,
+                lambda frames, busy: peer.silent_reads >= 2 and not busy,
+                "the post-subscription read should settle while the peer is still registered",
+            )
+            assert len(listeners() - host_listeners) == 1, "both bars must share one watcher connection"
+        peer.bus.close()
+        shows(target, target.color, "removing the silent peer should restore the frame without a new icon signal")
+        assert settled["frames"] == [before, before], ("both bars must retain the last verified frame", settled)
+        shows(cached, RED, "removing the silent peer should preserve successful frames")
+        assert not cached.frame_reads, cached.frame_reads
+        assert harness.wait_for(lambda: listeners() == host_listeners), "recovered bars must release their listener"
+
+    # Disconnect both near setup and after the post-subscription read settles.
+    recover(stall_initial=True, subscribed=False)
+    recover(stall_initial=True, subscribed=True)
+    recover(stall_initial=False, subscribed=True)
+
+    peer = Item(address, "unloaded-peer", stall_initial=True)
+    wait(peer, lambda frames, busy: peer.initial_reads, "the peer must be registered before refreshing")
+    target.color = BLUE if target.color == RED else RED
     target.NewIcon()
-    wait(
-        target,
-        lambda frames, busy: peer.silent_reads and frames == [None, None] and not busy,
-        "a live silent peer should prevent the helper from using an unverified Id",
-    )
+    wait(target, lambda frames, busy: peer.silent_reads >= 2 and not busy, "the listener must be active before unload")
+    assert len(listeners() - host_listeners) == 1
+    ipc("hideBars")
+    assert harness.wait_for(lambda: listeners() == host_listeners), "unloading both bars must release their listener"
     peer.bus.close()
-    shows(target, BLUE, "removing the silent peer should restore the frame without a new icon signal")
-    shows(cached, RED, "removing the silent peer should preserve successful frames")
-    assert not cached.frame_reads, cached.frame_reads
 
 
 def main():
