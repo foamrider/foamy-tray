@@ -24,12 +24,12 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
 
 - Left-click runs the app's default action; right-click opens its menu;
   middle-click runs its secondary action; scrolling is passed to the app.
-  An app that exports no menu and draws its own, such as a Windows app
-  under Wine, gets right-click through Omarchy 4.6's
+  For a menu-only tray item, left-click opens its menu too. An app that
+  draws its own menu, such as a Windows app under Wine, uses Omarchy 4.6's
   `omarchy-tray-context-menu`, which asks the app to show its menu at the
-  pointer. Omarchy 4.5 has no such helper, so there right-click does
-  nothing for these apps. The helper gets 10 seconds; one that runs longer
-  is stopped.
+  pointer. A newer tray action or closing the tray cancels a pending
+  lookup. Repeated clicks for the same pending menu start one lookup.
+  The helper has a 10-second deadline. Omarchy 4.5 has no such helper.
 - Steam, Remmina and ChatGPT are drawn with theme-aware Omarchy font glyphs
   and open their menus on left-click. Cloudflare WARP also opens its menu on
   left-click. Spotify ignores the default action, so left-click brings its
@@ -117,9 +117,9 @@ menus (six have none), so the desktop's own tray is never seen or touched, and n
 runs. The test exercises all four bar positions, tray-section layout and
 dragging, mouse actions, tooltips, glyph settings, keyboard navigation,
 scrolling, and popup anchoring as apps and neighbouring widgets change.
-A fake `omarchy-tray-context-menu` records right-clicks on an app
-without a menu, and fails, hangs or ignores SIGTERM on request; a missing
-helper (Omarchy 4.5) is tested too. Set `FOAMY_HOST_45` or `FOAMY_HOST_46`
+A fake `omarchy-tray-context-menu` can delay its private-bus call while
+clicks, dismissal or widget removal replace it. The fixture also exercises
+helper failure, timeout and a missing helper (Omarchy 4.5). Set `FOAMY_HOST_45` or `FOAMY_HOST_46`
 to the matching release’s shell directory to test another installation.
 It checks long and multiline text, trusted menu image data, theme icons,
 WARP's four states, and a clickable fallback for ambiguous pixmaps.

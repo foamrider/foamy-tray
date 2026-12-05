@@ -44,6 +44,22 @@ STUBS = ("omarchy-bar", "omarchy-bar-text-color", "omarchy-shell", "omarchy", "h
 FAKE_CONTEXT_MENU = """#!/bin/sh
 printf 'helper %s\\n' "$*" >> "$FOAMY_TRAY_EVENTS"
 case $(cat "$FOAMY_TRAY_HELPER_MODE" 2>/dev/null) in
+  delay|release)
+    # The lock lets the test wait for the lookup and its children to leave,
+    # even when unloading the widget destroys its Quickshell Process.
+    exec 3>"$FOAMY_TRAY_HELPER_MODE.lock"
+    flock -s 3
+    trap '' TERM
+    printf 'lookup ready %s\\n' "$1" >> "$FOAMY_TRAY_EVENTS"
+    while [ "$(cat "$FOAMY_TRAY_HELPER_MODE")" = delay ]; do sleep 0.02; done
+    case "$1" in
+      foamy-plain) path=/org/foamy/Plain ;;
+      foamy-path-icon) path=/org/foamy/PathIcon ;;
+      *) exit 2 ;;
+    esac
+    busctl --user --timeout=1 call org.foamy.TrayFixture "$path" org.kde.StatusNotifierItem ContextMenu ii 0 0
+    exit "$?"
+    ;;
   fail) exit 1 ;;
   hang)
     trap 'kill "$pid"; printf "helper stopped\\n" >> "$FOAMY_TRAY_EVENTS"; exit 143' TERM

@@ -43,6 +43,17 @@ ShellRoot {
   property int plain: -1
   // The tray's helper deadline, while a stage shortens it.
   property int savedDeadline: 0
+  readonly property var lookupActions: ["primary", "secondary", "close", "card", "app", "onlyMenu", "queued close", "unload"]
+  property int lookupIndex: 0
+  property int eventOffset: 0
+  property bool lookupReleased: false
+  Process {
+    id: lookupBarrier
+    command: ["/usr/bin/flock", "-x", "-w", "5", Quickshell.env("FOAMY_TRAY_HELPER_MODE") + ".lock", "/usr/bin/true"]
+    onExited: function (exitCode, exitStatus) {
+      test.lookupReleased = test.check(exitCode === 0 && exitStatus === 0, "the old lookup and its children released their lock")
+    }
+  }
   property string lastBarShot: ""
   property int warpIndex: 0
   readonly property var warpIcons: ["connected", "disconnected", "attention", "attention_disconnected"]
@@ -114,8 +125,8 @@ ShellRoot {
   }
   // A real mouse click in the middle of the index-th tray icon, through
   // its MouseArea.
-  function clickIcon(index, button) {
-    var anchor = tray().trayAnchor(index)
+  function clickIcon(index, button, widget) {
+    var anchor = (widget || tray()).trayAnchor(index)
     ev.mouseClick(anchor, anchor.width / 2, anchor.height / 2, button, Qt.NoModifier, -1)
   }
   // The visible menu row labelled `label`, or null.
@@ -1201,6 +1212,13 @@ ShellRoot {
         break
       test.clickIcon(test.plain, Qt.RightButton)
       test.check(!t.trayMenuOpen && !t.menuPopup.open, "right-click on it opens no menu card")
+      test.stage = 159
+      break
+    case 159:
+      if (!test.settle(function () {
+        return test.helperRuns().length === 1 && !t.contextMenuRunning
+      }, "the first right-click finishes before testing activation"))
+        break
       test.clickIcon(test.plain, Qt.LeftButton)
       test.clickIcon(test.plain, Qt.MiddleButton)
       test.stage = 63
@@ -1279,6 +1297,108 @@ ShellRoot {
         return test.helperRuns().length === 5 && !t.contextMenuRunning
       }, "the helper runs again after a failed start"))
         break
+      helperMode.setText("hang")
+      t.contextMenuDeadline = 60000
+      test.clickIcon(test.plain, Qt.RightButton)
+      test.stage = 157
+      break
+    case 157:
+      if (!test.settle(function () {
+        return test.helperRuns().length === 6
+      }, "the old app's lookup has started"))
+        break
+      test.clickIcon(test.appIndex(t, "foamy-test"), Qt.RightButton)
+      break
+    case 158:
+      if (!test.settle(function () {
+        return t.trayMenuOpen && !t.contextMenuRunning
+      }, "opening a new D-Bus menu cancels the old app's lookup"))
+        break
+      t.close()
+      t.contextMenuDeadline = test.savedDeadline
+      helperMode.setText("")
+      status.setText("Active\n".repeat(6))
+      // Two slots exercise the host's shared widget list, as on two bars.
+      bar.barConfig = {
+        position: test.positions[test.orientation],
+        layout: {
+          left: ["foamy.tray"],
+          center: [],
+          right: ["foamy.tray"],
+          tray: []
+        }
+      }
+      test.stage = 160
+      break
+    case 160:
+      if (!test.settle(function () {
+        return test.bar.moduleWidgets("foamy.tray").length === 2 && test.bar.moduleWidgets("foamy.tray").every(widget => test.anchorFor(widget, "foamy-path-icon") && !widget.menuPopup.visible)
+      }, "both apps that draw menus are available and the previous card is closed"))
+        break
+      t.contextMenuDeadline = 60000
+      helperMode.setText("delay")
+      test.eventOffset = test.eventLog().length
+      test.clickIcon(test.appIndex(t, "foamy-plain"), Qt.RightButton)
+      break
+    case 161:
+      if (!test.settle(function () {
+        return test.eventLog().slice(test.eventOffset).includes("lookup ready foamy-plain")
+      }, "the old helper is waiting before its ContextMenu call"))
+        break
+      const action = test.lookupActions[test.lookupIndex]
+      const peer = test.bar.moduleWidgets("foamy.tray")[1]
+      const app = test.appIndex(t, "foamy-path-icon")
+      if (action === "primary" || action === "secondary")
+        test.clickIcon(test.appIndex(t, "foamy-test"), action === "primary" ? Qt.LeftButton : Qt.MiddleButton, peer)
+      else if (action === "close")
+        peer.close()
+      else if (action === "card")
+        test.clickIcon(test.appIndex(t, "asterisk"), Qt.LeftButton)
+      else if (action === "unload")
+        test.configure("right", true, false)
+      else {
+        test.clickIcon(app, action === "onlyMenu" ? Qt.LeftButton : Qt.RightButton)
+        if (action === "app")
+          test.clickIcon(app, Qt.RightButton, peer)
+        else if (action === "queued close")
+          t.close()
+      }
+      break
+    case 162:
+      if (test.lookupActions[test.lookupIndex] === "unload" && !test.settle(function () {
+        return !test.tray()
+      }, "the tray unloads with a lookup in flight"))
+        break
+      helperMode.setText("release")
+      test.lookupReleased = false
+      lookupBarrier.running = true
+      break
+    case 163:
+      const reason = test.lookupActions[test.lookupIndex]
+      if (!test.settle(function () {
+        return test.lookupReleased && test.bar.moduleWidgets("foamy.tray").every(widget => !widget.contextMenuRunning)
+      }, reason + " settles all requested menus"))
+        break
+      const observed = test.eventLog().slice(test.eventOffset).trim().split("\n")
+      test.check(!observed.includes("/org/foamy/Plain - context-menu"), reason + " cancels the old ContextMenu call: " + observed)
+      if (reason === "app" || reason === "onlyMenu") {
+        test.check(observed.filter(line => line === "/org/foamy/PathIcon - context-menu").length === 1 && observed.filter(line => line === "helper foamy-path-icon").length === 1, reason + " opens only the newer app menu, once: " + observed)
+      } else if (reason === "queued close")
+        test.check(!observed.includes("/org/foamy/PathIcon - context-menu"), "closing the tray also discards the replacement lookup")
+      else if (reason === "card") {
+        test.check(t.trayMenuOpen && t.activeTrayItem.id === "asterisk", "ItemIsMenu primary click opens its exported menu")
+        t.close()
+      } else if (reason === "primary" || reason === "secondary") {
+        if (!test.settle(function () {
+          return test.eventLog().slice(test.eventOffset).includes("/org/foamy/One - " + (reason === "primary" ? "activate" : "secondary-activate"))
+        }, reason + " activation reaches its app"))
+          break
+      }
+      if (++test.lookupIndex < test.lookupActions.length) {
+        test.stage = 160
+        break
+      }
+      helperMode.setText("")
       // A light bar: its foreground (bar.text) is dark while the shell's
       // global foreground stays light, so a glyph that ignores the bar's
       // colour is seen.
@@ -1494,7 +1614,7 @@ ShellRoot {
   }
   function finish() {
     finished = true
-    console.log("FOAMY RESULT " + checks + " checks on 4.5")
+    console.log("FOAMY RESULT " + checks + " checks")
     console.log("FOAMY DONE")
     Qt.quit()
   }
