@@ -3,6 +3,7 @@ import Quickshell
 import QtQuick
 import QtQuick.Effects
 import Quickshell.Hyprland
+import Quickshell.Io
 import Quickshell.Services.SystemTray
 import qs.Commons
 import qs.Commons as Commons
@@ -167,6 +168,7 @@ BarWidget {
   }
 
   function close() {
+    cancelAppMenus()
     trayMenuOpen = false
     if (!trayMenuPopup.visible)
       clearTrayMenu()
@@ -197,10 +199,93 @@ BarWidget {
   onTrayMenuOpenChanged: syncActiveMenuAnchor()
   onActiveTrayAnchorChanged: syncActiveMenuAnchor()
 
-  // An app without a DBusMenu has no menu to open. Quickshell's
-  // item.display() only logs "No menu present" for it and never calls the
-  // app's ContextMenu method, so right-click does nothing there.
+  // Right-click: the app's exported DBusMenu in the card, or, for an app
+  // that exports none and draws its own (a Windows app under Wine), the
+  // host's helper. Quickshell can only show DBusMenus: its item.display()
+  // only logs "No menu present" and never calls the app's ContextMenu.
+  function openContextMenu(item, anchorItem) {
+    if (!item)
+      return
+    if (item.hasMenu)
+      openTrayMenu(item, anchorItem)
+    else
+      askAppMenu(item, anchorItem)
+  }
+
+  // timeout owns the helper's process group, including its busctl lookups.
+  property string contextMenuCommand: "omarchy-tray-context-menu"
+  property int contextMenuDeadline: 10000
+  // The newest requested Id stays claimed during startup and while a
+  // previous helper exits. Only the latest request may start afterwards.
+  property string requestedMenuId: ""
+  readonly property bool contextMenuRunning: requestedMenuId !== "" || contextMenuHelper.busy
+  readonly property var trayWidgets: hostBar ? hostBar.moduleWidgets(moduleName) : [root]
+
+  function cancelAppMenus() {
+    for (const widget of trayWidgets)
+      widget.cancelAppMenu()
+  }
+
+  function cancelAppMenu() {
+    requestedMenuId = ""
+    if (contextMenuHelper.busy && !contextMenuHelper.cancelled) {
+      contextMenuHelper.cancelled = true
+      // HUP retires the entire lookup group and lets the host helper's
+      // EXIT trap remove its temporary directory.
+      if (contextMenuHelper.running)
+        contextMenuHelper.signal(1)
+    }
+  }
+
+  function askAppMenu(item, anchorItem) {
+    const id = TrayModel.contextMenuId(item)
+    if (id && trayWidgets.some(widget => widget.requestedMenuId === id))
+      return
+    // Release every bar's obsolete lookup before the pointer changes owner.
+    close()
+    if (!id) {
+      console.warn("foamy.tray: not asking for a context menu: the tray item's Id is empty, too long or has control characters")
+      return
+    }
+    hideTooltipFor(anchorItem)
+    requestedMenuId = id
+    startAppMenu()
+  }
+
+  function startAppMenu() {
+    if (!requestedMenuId || contextMenuHelper.busy)
+      return
+    contextMenuHelper.cancelled = false
+    contextMenuHelper.busy = true
+    contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", contextMenuCommand, requestedMenuId]
+    contextMenuHelper.running = true
+  }
+
+  Process {
+    id: contextMenuHelper
+    property bool busy: false
+    property bool cancelled: false
+    onStarted: if (cancelled)
+      signal(1)
+    onRunningChanged: if (!running) {
+      if (!cancelled)
+        root.requestedMenuId = ""
+      busy = false
+      if (root.requestedMenuId)
+        Qt.callLater(root.startAppMenu)
+    }
+    onExited: function (exitCode, exitStatus) {
+      if (!cancelled && (exitCode !== 0 || exitStatus !== 0))
+        console.warn("foamy.tray: context menu helper failed (exit " + exitCode + ", status " + exitStatus + ")")
+    }
+  }
+
+  Component.onDestruction: cancelAppMenu()
+
+  // The card for an app's DBusMenu (right-click, Tab, and the apps whose
+  // left-click opens their menu). Nothing opens without a menu handle.
   function openTrayMenu(item, anchorItem) {
+    cancelAppMenus()
     if (!item || !item.menu)
       return
 
@@ -476,14 +561,13 @@ BarWidget {
     implicitWidth: root.trayItemExtent
     implicitHeight: root.trayItemExtent
 
-    function displayMenu() {
-      root.openTrayMenu(trayItemRoot.modelData, trayItemRoot)
-    }
-
     function primaryClick() {
-      if (primaryClickOpensMenu)
-        displayMenu()
-      else if (!windowApp || !root.showAppWindow(windowApp, windowAppEntries))
+      if (primaryClickOpensMenu) {
+        root.openContextMenu(modelData, trayItemRoot)
+        return
+      }
+      root.cancelAppMenus()
+      if (!windowApp || !root.showAppWindow(windowApp, windowAppEntries))
         modelData.activate()
     }
 
@@ -568,7 +652,7 @@ BarWidget {
         root.hostBar.hideTooltip(trayItemRoot)
       onPressed: function (mouse) {
         if (mouse.button === Qt.RightButton) {
-          trayItemRoot.displayMenu()
+          root.openContextMenu(trayItemRoot.modelData, trayItemRoot)
           mouse.accepted = true
         }
       }
@@ -577,6 +661,7 @@ BarWidget {
         if (mouse.button === Qt.RightButton) {
           mouse.accepted = true
         } else if (mouse.button === Qt.MiddleButton) {
+          root.cancelAppMenus()
           trayItemRoot.modelData.secondaryActivate()
         } else {
           trayItemRoot.primaryClick()

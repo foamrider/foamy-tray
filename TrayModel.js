@@ -332,6 +332,21 @@ function adjacentMenu(hasMenu, current, direction) {
   return -1
 }
 
+// The Id omarchy-tray-context-menu (Omarchy 4.6) finds an item by. The app
+// chooses it, so only a bounded Id without control characters reaches the
+// helper's argv; "" means none does.
+var CONTEXT_MENU_ID_MAX = 255
+
+function contextMenuId(item) {
+  var id = item ? item.id : ""
+  if (typeof id !== "string" || id.length === 0 || id.length > CONTEXT_MENU_ID_MAX) return ""
+  for (var i = 0; i < id.length; i++) {
+    var code = id.charCodeAt(i)
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return ""
+  }
+  return id
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     appKind: appKind,
@@ -352,6 +367,8 @@ if (typeof module !== "undefined") {
     menuLabel: menuLabel,
     hiddenRows: hiddenRows,
     cursorStops: cursorStops,
-    adjacentMenu: adjacentMenu
+    adjacentMenu: adjacentMenu,
+    CONTEXT_MENU_ID_MAX: CONTEXT_MENU_ID_MAX,
+    contextMenuId: contextMenuId
   }
 }

@@ -20,8 +20,10 @@ import "plugin/kit/FoamyText.js" as FoamyText
 // buttons and hover on the icons, the glyphs setting, and the menu's
 // keyboard cursor, submenus, scrolling, Esc, Tab between app menus,
 // activation and reset on close, real mouse clicks on a submenu row and an
-// entry, trusted theme and in-memory menu artwork, rejected client files,
-// pixmap fallbacks, and WARP connection and attention indicators.
+// entry, right-click through a fake context-menu helper (success, failure,
+// deadline, SIGKILL, and a missing helper as on Omarchy 4.5), trusted theme
+// and in-memory menu artwork, rejected client files, pixmap fallbacks, and
+// WARP connection and attention indicators.
 ShellRoot {
   id: test
   property int checks: 0
@@ -39,6 +41,19 @@ ShellRoot {
   property int second: 1
   property int spotify: -1
   property int plain: -1
+  // The tray's helper deadline, while a stage shortens it.
+  property int savedDeadline: 0
+  readonly property var lookupActions: ["primary", "secondary", "close", "card", "app", "onlyMenu", "queued close", "unload"]
+  property int lookupIndex: 0
+  property int eventOffset: 0
+  property bool lookupReleased: false
+  Process {
+    id: lookupBarrier
+    command: ["/usr/bin/flock", "-x", "-w", "5", Quickshell.env("FOAMY_TRAY_HELPER_MODE") + ".lock", "/usr/bin/true"]
+    onExited: function (exitCode, exitStatus) {
+      test.lookupReleased = test.check(exitCode === 0 && exitStatus === 0, "the old lookup and its children released their lock")
+    }
+  }
   property string lastBarShot: ""
   property int warpIndex: 0
   readonly property var warpIcons: ["connected", "disconnected", "attention", "attention_disconnected"]
@@ -110,8 +125,8 @@ ShellRoot {
   }
   // A real mouse click in the middle of the index-th tray icon, through
   // its MouseArea.
-  function clickIcon(index, button) {
-    var anchor = tray().trayAnchor(index)
+  function clickIcon(index, button, widget) {
+    var anchor = (widget || tray()).trayAnchor(index)
     ev.mouseClick(anchor, anchor.width / 2, anchor.height / 2, button, Qt.NoModifier, -1)
   }
   // The visible menu row labelled `label`, or null.
@@ -268,6 +283,20 @@ ShellRoot {
     events.reload()
     events.waitForJob()
     return events.text()
+  }
+  // Enter in a menu. PanelKeyCatcher passes the held modifiers along on
+  // Omarchy 4.6 (the version that added reorderableSideways), none on 4.5.
+  function pressEnter(menu) {
+    if (menu.reorderableSideways === undefined)
+      menu.activateRequested()
+    else
+      menu.activateRequested(Qt.NoModifier)
+  }
+  // The context-menu helper's runs (tests/runtime.py), one "helper <args>" line each.
+  function helperRuns() {
+    return eventLog().split("\n").filter(function (line) {
+      return line.indexOf("helper ") === 0 && line !== "helper stopped"
+    })
   }
   function anchorFor(t, id) {
     return t ? t.trayAnchor(appIndex(t, id)) : null
@@ -427,6 +456,15 @@ ShellRoot {
     // cause, instead of a later settle that times out and blames the tray.
     onSaveFailed: function (error) {
       test.check(false, "writing the fixture's status file failed: " + FileViewError.toString(error))
+    }
+  }
+  // How the fake helper ends (tests/runtime.py), written before the click.
+  FileView {
+    id: helperMode
+    path: Quickshell.env("FOAMY_TRAY_HELPER_MODE")
+    blockWrites: true
+    onSaveFailed: function (error) {
+      test.check(false, "writing the helper mode failed: " + FileViewError.toString(error))
     }
   }
   FileView {
@@ -707,7 +745,7 @@ ShellRoot {
       ev.mouseMove(stationsRow, stationsRow.width / 2, stationsRow.height / 2, -1, Qt.NoButton, Qt.NoModifier)
       ev.mouseMove(m, m.width / 2, -4, -1, Qt.NoButton, Qt.NoModifier)
       test.check(m.entryAt(m.cursor.index).text === "Stations" && !m.cursor.byKeys, "the pointer left the cursor on Stations")
-      m.activateRequested()
+      test.pressEnter(m)
       break
     case 38:
       if (!test.settle(function () {
@@ -719,7 +757,7 @@ ShellRoot {
       m.moveRequested(0, -1)
       test.check(m.cursor.index === 0, "Up reaches the back row")
       test.check(JSON.stringify(test.keysBorders(m)) === JSON.stringify(["back"]), "Up: the keys' border on the back row: " + test.keysBorders(m))
-      m.activateRequested()
+      test.pressEnter(m)
       test.check(t.submenuDepth === 0 && t.trayMenuOpen, "Enter on the back row goes back")
       break
     case 39:
@@ -827,7 +865,7 @@ ShellRoot {
       }, "Shift-Tab shows the previous app's entries again"))
         break
       m.moveRequested(0, 1)
-      m.activateRequested()
+      test.pressEnter(m)
       break
     case 47:
       test.check(!t.trayMenuOpen, "activating an entry closes the menu")
@@ -847,7 +885,7 @@ ShellRoot {
       }, "the first app's menu opens for the pointer"))
         break
       // Enter with no row lit changes nothing; the click's level is the pointer's (case 71).
-      m.activateRequested()
+      test.pressEnter(m)
       test.clickRow(test.menuRow(m, "Stations"))
       break
     case 71:
@@ -1174,6 +1212,13 @@ ShellRoot {
         break
       test.clickIcon(test.plain, Qt.RightButton)
       test.check(!t.trayMenuOpen && !t.menuPopup.open, "right-click on it opens no menu card")
+      test.stage = 159
+      break
+    case 159:
+      if (!test.settle(function () {
+        return test.helperRuns().length === 1 && !t.contextMenuRunning
+      }, "the first right-click finishes before testing activation"))
+        break
       test.clickIcon(test.plain, Qt.LeftButton)
       test.clickIcon(test.plain, Qt.MiddleButton)
       test.stage = 63
@@ -1182,13 +1227,178 @@ ShellRoot {
       // D-Bus keeps one connection's calls in order: once the middle-click's
       // call is in, any call of the clicks before it is too.
       if (!test.settle(function () {
-        return test.eventLog().indexOf("/org/foamy/Plain - secondary-activate") !== -1
-      }, "a middle-click on it reaches the app"))
+        return test.eventLog().indexOf("/org/foamy/Plain - secondary-activate") !== -1 && test.helperRuns().length > 0 && !t.contextMenuRunning
+      }, "a middle-click on it reaches the app, and the right-click's helper ends"))
         break
       var plainLog = test.eventLog().split("\n").filter(function (line) {
         return line.indexOf("/org/foamy/Plain ") === 0
       })
-      test.check(JSON.stringify(plainLog) === JSON.stringify(["/org/foamy/Plain - activate", "/org/foamy/Plain - secondary-activate"]), "left-click activates, middle-click secondary-activates, right-click calls nothing: " + JSON.stringify(plainLog))
+      test.check(JSON.stringify(plainLog) === JSON.stringify(["/org/foamy/Plain - activate", "/org/foamy/Plain - secondary-activate"]), "left-click activates, middle-click secondary-activates, right-click calls no D-Bus method: " + JSON.stringify(plainLog))
+      test.check(JSON.stringify(test.helperRuns()) === JSON.stringify(["helper foamy-plain"]), "right-click asks the context-menu helper, once, to have the app draw its own menu: " + JSON.stringify(test.helperRuns()))
+      test.savedDeadline = t.contextMenuDeadline
+      t.contextMenuDeadline = 600
+      helperMode.setText("hang")
+      test.clickIcon(test.appIndex(t, "foamy-test"), Qt.RightButton)
+      test.stage = 151
+      break
+    case 151:
+      if (!test.settle(function () {
+        return t.trayMenuOpen && t.menuPopup.visible
+      }, "an app's D-Bus menu opens"))
+        break
+      test.clickIcon(test.plain, Qt.RightButton)
+      test.check(!t.trayMenuOpen && t.contextMenuRunning, "right-click on an app that draws its own menu closes the open menu card and starts the helper")
+      test.clickIcon(test.plain, Qt.RightButton)
+      break
+    case 152:
+      if (!test.settle(function () {
+        return test.eventLog().indexOf("helper stopped") !== -1 && !t.contextMenuRunning
+      }, "a helper that does not finish is stopped at its deadline"))
+        break
+      test.check(test.helperRuns().length === 2, "a right-click while the helper runs starts no second one: " + JSON.stringify(test.helperRuns()))
+      helperMode.setText("stubborn")
+      test.clickIcon(test.plain, Qt.RightButton)
+      test.stage = 156
+      break
+    case 156:
+      if (!test.settle(function () {
+        return test.helperRuns().length === 3 && !t.contextMenuRunning
+      }, "a helper that ignores SIGTERM is killed after its deadline"))
+        break
+      helperMode.setText("fail")
+      test.clickIcon(test.plain, Qt.RightButton)
+      test.stage = 153
+      break
+    case 153:
+      if (!test.settle(function () {
+        return test.helperRuns().length === 4 && !t.contextMenuRunning
+      }, "a failing helper ends"))
+        break
+      test.check(!t.trayMenuOpen && !t.menuPopup.open, "a failing helper opens no menu card")
+      helperMode.setText("")
+      // Omarchy 4.5 has no helper: the start fails. A deadline past the
+      // settle time shows that the failure itself ends the run.
+      t.contextMenuDeadline = 60000
+      t.contextMenuCommand = "/nonexistent/omarchy-tray-context-menu"
+      test.clickIcon(test.plain, Qt.RightButton)
+      break
+    case 154:
+      if (!test.settle(function () {
+        return !t.contextMenuRunning
+      }, "a helper that cannot start ends at once"))
+        break
+      test.check(test.helperRuns().length === 4 && !t.trayMenuOpen && !t.menuPopup.open, "without the helper, right-click on the app does nothing")
+      t.contextMenuCommand = "omarchy-tray-context-menu"
+      t.contextMenuDeadline = test.savedDeadline
+      test.clickIcon(test.plain, Qt.RightButton)
+      break
+    case 155:
+      if (!test.settle(function () {
+        return test.helperRuns().length === 5 && !t.contextMenuRunning
+      }, "the helper runs again after a failed start"))
+        break
+      helperMode.setText("hang")
+      t.contextMenuDeadline = 60000
+      test.clickIcon(test.plain, Qt.RightButton)
+      test.stage = 157
+      break
+    case 157:
+      if (!test.settle(function () {
+        return test.helperRuns().length === 6
+      }, "the old app's lookup has started"))
+        break
+      test.clickIcon(test.appIndex(t, "foamy-test"), Qt.RightButton)
+      break
+    case 158:
+      if (!test.settle(function () {
+        return t.trayMenuOpen && !t.contextMenuRunning
+      }, "opening a new D-Bus menu cancels the old app's lookup"))
+        break
+      t.close()
+      t.contextMenuDeadline = test.savedDeadline
+      helperMode.setText("")
+      status.setText("Active\n".repeat(6))
+      // Two slots exercise the host's shared widget list, as on two bars.
+      bar.barConfig = {
+        position: test.positions[test.orientation],
+        layout: {
+          left: ["foamy.tray"],
+          center: [],
+          right: ["foamy.tray"],
+          tray: []
+        }
+      }
+      test.stage = 160
+      break
+    case 160:
+      if (!test.settle(function () {
+        return test.bar.moduleWidgets("foamy.tray").length === 2 && test.bar.moduleWidgets("foamy.tray").every(widget => test.anchorFor(widget, "foamy-path-icon") && !widget.menuPopup.visible)
+      }, "both apps that draw menus are available and the previous card is closed"))
+        break
+      t.contextMenuDeadline = 60000
+      helperMode.setText("delay")
+      test.eventOffset = test.eventLog().length
+      test.clickIcon(test.appIndex(t, "foamy-plain"), Qt.RightButton)
+      break
+    case 161:
+      if (!test.settle(function () {
+        return test.eventLog().slice(test.eventOffset).includes("lookup ready foamy-plain")
+      }, "the old helper is waiting before its ContextMenu call"))
+        break
+      const action = test.lookupActions[test.lookupIndex]
+      const peer = test.bar.moduleWidgets("foamy.tray")[1]
+      const app = test.appIndex(t, "foamy-path-icon")
+      if (action === "primary" || action === "secondary")
+        test.clickIcon(test.appIndex(t, "foamy-test"), action === "primary" ? Qt.LeftButton : Qt.MiddleButton, peer)
+      else if (action === "close")
+        peer.close()
+      else if (action === "card")
+        test.clickIcon(test.appIndex(t, "asterisk"), Qt.LeftButton)
+      else if (action === "unload")
+        test.configure("right", true, false)
+      else {
+        test.clickIcon(app, action === "onlyMenu" ? Qt.LeftButton : Qt.RightButton)
+        if (action === "app")
+          test.clickIcon(app, Qt.RightButton, peer)
+        else if (action === "queued close")
+          t.close()
+      }
+      break
+    case 162:
+      if (test.lookupActions[test.lookupIndex] === "unload" && !test.settle(function () {
+        return !test.tray()
+      }, "the tray unloads with a lookup in flight"))
+        break
+      helperMode.setText("release")
+      test.lookupReleased = false
+      lookupBarrier.running = true
+      break
+    case 163:
+      const reason = test.lookupActions[test.lookupIndex]
+      if (!test.settle(function () {
+        return test.lookupReleased && test.bar.moduleWidgets("foamy.tray").every(widget => !widget.contextMenuRunning)
+      }, reason + " settles all requested menus"))
+        break
+      const observed = test.eventLog().slice(test.eventOffset).trim().split("\n")
+      test.check(!observed.includes("/org/foamy/Plain - context-menu"), reason + " cancels the old ContextMenu call: " + observed)
+      if (reason === "app" || reason === "onlyMenu") {
+        test.check(observed.filter(line => line === "/org/foamy/PathIcon - context-menu").length === 1 && observed.filter(line => line === "helper foamy-path-icon").length === 1, reason + " opens only the newer app menu, once: " + observed)
+      } else if (reason === "queued close")
+        test.check(!observed.includes("/org/foamy/PathIcon - context-menu"), "closing the tray also discards the replacement lookup")
+      else if (reason === "card") {
+        test.check(t.trayMenuOpen && t.activeTrayItem.id === "asterisk", "ItemIsMenu primary click opens its exported menu")
+        t.close()
+      } else if (reason === "primary" || reason === "secondary") {
+        if (!test.settle(function () {
+          return test.eventLog().slice(test.eventOffset).includes("/org/foamy/One - " + (reason === "primary" ? "activate" : "secondary-activate"))
+        }, reason + " activation reaches its app"))
+          break
+      }
+      if (++test.lookupIndex < test.lookupActions.length) {
+        test.stage = 160
+        break
+      }
+      helperMode.setText("")
       // A light bar: its foreground (bar.text) is dark while the shell's
       // global foreground stays light, so a glyph that ignores the bar's
       // colour is seen.
@@ -1200,6 +1410,7 @@ ShellRoot {
           "foamy-test": "\u{f1bc}"
         }
       })
+      test.stage = 64
       break
     case 64:
       if (!test.settle(function () {
@@ -1403,7 +1614,7 @@ ShellRoot {
   }
   function finish() {
     finished = true
-    console.log("FOAMY RESULT " + checks + " checks on 4.5")
+    console.log("FOAMY RESULT " + checks + " checks")
     console.log("FOAMY DONE")
     Qt.quit()
   }

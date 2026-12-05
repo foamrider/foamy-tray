@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Offscreen integration test of Foamy Tray in the host's real bar, on
-Omarchy 4.5 (QML only).
+"""Offscreen integration test of Foamy Tray in the host's real bar (QML only).
 
   tests/runtime.py [--shots DIR] [--theme dark|light] [--plugin DIR] [--shell QML]
 
-The host is the installed /usr/share/omarchy/shell (4.5), or the tree in
-FOAMY_HOST_45.
+The kit selects the installed shell and any versioned host overrides.
 
 Uses the foamy-kit harness (FOAMY_KIT, default ~/GitHub/Personal/foamy-kit):
 temp HOME/XDG/runtime dirs, offscreen Qt, no Wayland/Hyprland variables. The
@@ -36,11 +34,45 @@ import zlib
 
 PLUGIN = Path(__file__).resolve().parents[1]
 KIT = Path(os.environ.get("FOAMY_KIT", Path.home() / "GitHub/Personal/foamy-kit"))
-# The installed shell is 4.5; set before the harness reads it.
-os.environ.setdefault("FOAMY_HOST_45", "/usr/share/omarchy/shell")
 # Host commands the bar may run, as no-op stand-ins ahead of the harness's
 # isolated PATH. Any other host command fails the run (Run.host_commands()).
 STUBS = ("omarchy-bar", "omarchy-bar-text-color", "omarchy-shell", "omarchy", "hyprctl")
+# Stand-in for Omarchy 4.6's omarchy-tray-context-menu, which asks an app
+# without a DBusMenu to draw its own menu. It records its arguments in the
+# events file; the helper-mode file makes it fail, hang until stopped, or
+# hang and ignore SIGTERM.
+FAKE_CONTEXT_MENU = """#!/bin/sh
+printf 'helper %s\\n' "$*" >> "$FOAMY_TRAY_EVENTS"
+case $(cat "$FOAMY_TRAY_HELPER_MODE" 2>/dev/null) in
+  delay|release)
+    # The lock lets the test wait for the lookup and its children to leave,
+    # even when unloading the widget destroys its Quickshell Process.
+    exec 3>"$FOAMY_TRAY_HELPER_MODE.lock"
+    flock -s 3
+    trap '' TERM
+    printf 'lookup ready %s\\n' "$1" >> "$FOAMY_TRAY_EVENTS"
+    while [ "$(cat "$FOAMY_TRAY_HELPER_MODE")" = delay ]; do sleep 0.02; done
+    case "$1" in
+      foamy-plain) path=/org/foamy/Plain ;;
+      foamy-path-icon) path=/org/foamy/PathIcon ;;
+      *) exit 2 ;;
+    esac
+    busctl --user --timeout=1 call org.foamy.TrayFixture "$path" org.kde.StatusNotifierItem ContextMenu ii 0 0
+    exit "$?"
+    ;;
+  fail) exit 1 ;;
+  hang)
+    trap 'kill "$pid"; printf "helper stopped\\n" >> "$FOAMY_TRAY_EVENTS"; exit 143' TERM
+    sleep 60 &
+    pid=$!
+    wait "$pid"
+    ;;
+  stubborn)
+    trap '' TERM
+    exec sleep 60
+    ;;
+esac
+"""
 # Quickshell errors that mean the tray called something it must not, on top
 # of the harness's markers: display() on an item without a DBusMenu, and an
 # icon its provider could not load (it draws its "missing" tile instead, so
@@ -259,9 +291,7 @@ def client_icon_problems(fd, names):
     ]
 
 
-def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Runtime.qml"):
-    sys.path.insert(0, str(KIT / "preview"))
-    import harness
+def run_host(harness, host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Runtime.qml"):
 
     shell = Path(shell_path).read_text()
     run = harness.Run(
@@ -270,20 +300,23 @@ def run_host(host_name, shots, theme, plugin, shell_path=PLUGIN / "tests/qml/Run
         plugin=plugin,
         theme=theme,
         prefix=f"foamy-tray-runtime-{host_name}-",
-        fakebin={name: "#!/bin/sh\nexit 0\n" for name in STUBS},
+        fakebin={name: "#!/bin/sh\nexit 0\n" for name in STUBS} | {"omarchy-tray-context-menu": FAKE_CONTEXT_MENU},
     )
     build_hostbar(run.host, run.root / "hostbar")
     (run.base / "menu-image.png").write_bytes(png((90, 160, 255, 255)))
     status = run.base / "status"
     events = run.base / "events"
+    helper_mode = run.base / "helper-mode"
     status.write_text("Passive\n")
     events.write_text("")
+    helper_mode.write_text("")
     raw = run.base / "raw-shots"
     raw.mkdir()
     run.env.update(
         {
             "FOAMY_TRAY_STATUS": str(status),
             "FOAMY_TRAY_EVENTS": str(events),
+            "FOAMY_TRAY_HELPER_MODE": str(helper_mode),
             "FOAMY_TRAY_THEME": theme,
             "FOAMY_TEST_WARP_PNGS": ",".join(
                 name
@@ -387,8 +420,14 @@ def main():
     if not (KIT / "preview/harness.py").exists():
         print(f"SKIP: foamy-kit harness not found at {KIT} (set FOAMY_KIT)")
         return 0
-    ok = run_host("4.5", args.shots, args.theme, Path(args.plugin).resolve(), args.shell)
-    return 0 if ok else 1
+    sys.path.insert(0, str(KIT / "preview"))
+    import harness
+
+    results = [
+        run_host(harness, host, args.shots, args.theme, Path(args.plugin).resolve(), args.shell)
+        for host in harness.available_hosts(what="tray runtime")
+    ]
+    return 0 if all(results) else 1
 
 
 if __name__ == "__main__":
