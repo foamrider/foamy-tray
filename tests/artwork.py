@@ -28,9 +28,9 @@ def pixmap(rgb):
 
 
 class Item(dbus.service.Object):
-    def __init__(self, address, item_id, attention=None, *, stall_initial=False):
-        self.bus = dbus.bus.BusConnection(address)
-        super().__init__(self.bus, PATH)
+    def __init__(self, address, item_id, attention=None, *, stall_initial=False, bus=None, path=PATH):
+        self.bus = bus or dbus.bus.BusConnection(address)
+        super().__init__(self.bus, path)
         self.item_id = item_id
         self.status = "Active"
         self.color = RED
@@ -44,7 +44,7 @@ class Item(dbus.service.Object):
         self.frame_reads = []
         self.readers = set()
         self.bus.call_blocking(
-            WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem", "s", (PATH,), timeout=1
+            WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem", "s", (path,), timeout=1
         )
 
     def properties(self):
@@ -230,6 +230,8 @@ def exercise(run):
     recover(stall_initial=True, subscribed=True)
     recover(stall_initial=False, subscribed=True)
 
+    recover_from_limit(address, target, wait, shows, listeners)
+
     peer = Item(address, "unloaded-peer", stall_initial=True)
     wait(peer, lambda frames, busy: peer.initial_reads, "the peer must be registered before refreshing")
     target.color = BLUE if target.color == RED else RED
@@ -239,6 +241,39 @@ def exercise(run):
     ipc("hideBars")
     assert harness.wait_for(lambda: listeners() == host_listeners), "unloading both bars must release their listener"
     peer.bus.close()
+
+
+def recover_from_limit(address, target, wait, shows, listeners):
+    host_listeners = listeners()
+    # A peer can push the watcher beyond the scan limit without ever reaching SystemTray.items.
+    filler_bus = dbus.bus.BusConnection(address)
+    fillers = [Item(address, f"passive-{i}", bus=filler_bus, path=f"/Passive/{i}") for i in range(62)]
+    for filler in fillers:
+        filler.status = "Passive"
+    wait(target, lambda frames, busy: all(f.initial_reads for f in fillers), "passive items should be registered")
+    peer = Item(address, "overflow-peer", stall_initial=True)
+    wait(peer, lambda frames, busy: peer.initial_reads, "the 65th registration must remain unpublished")
+    before = target.color
+    target.frame_reads.clear()
+    target.readers.clear()
+    target.color = BLUE if before == RED else RED
+    target.NewIcon()
+    wait(target, lambda frames, busy: listeners() != host_listeners, "the overflow must wait for membership changes")
+    shows(target, before, "an over-limit registry must preserve the last frame on both bars")
+    assert not target.readers and not target.frame_reads
+    peer.bus.close()
+
+    # Service all 64 Get(Id) replies without adding a polling delay between bus messages.
+    def read_frame():
+        context = GLib.MainContext.default()
+        while context.pending():
+            context.iteration(False)
+        return bool(target.frame_reads)
+
+    assert harness.wait_for(read_frame, timeout=5, interval=0.001), "the target should receive a new artwork request"
+    shows(target, target.color, "returning to 64 registrations must refresh both bars")
+    assert harness.wait_for(lambda: listeners() == host_listeners), "recovery must close the shared watcher"
+    filler_bus.close()
 
 
 def main():

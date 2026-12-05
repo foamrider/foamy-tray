@@ -20,14 +20,20 @@ def prop(bus, owner, path, interface, key):
     )
 
 
+class RegistrationLimit(Exception):
+    """Wait for a smaller registry before checking which app owns the icon."""
+
+
 def registered_endpoint(bus, item_id):
     if not 1 <= len(item_id) <= 255 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in item_id):
         raise ValueError("invalid tray ID")
     registrations = prop(
         bus, bus.get_name_owner(WATCHER), "/StatusNotifierWatcher", WATCHER, "RegisteredStatusNotifierItems"
     )
-    if not isinstance(registrations, dbus.Array) or registrations.signature != "s" or len(registrations) > 64:
+    if not isinstance(registrations, dbus.Array) or registrations.signature != "s":
         raise ValueError("invalid registrations")
+    if len(registrations) > 64:
+        raise RegistrationLimit
     endpoint = None
     for entry in registrations:
         if len(entry) > 1024:
@@ -151,5 +157,7 @@ if __name__ == "__main__":
     except dbus.DBusException as error:
         # A registered peer whose Id timed out may disappear while the icon stays unchanged.
         sys.exit(2 if error.get_dbus_name() == "org.freedesktop.DBus.Error.NoReply" else 1)
+    except RegistrationLimit:
+        sys.exit(2)
     except (ValueError, MemoryError):
         sys.exit(1)
