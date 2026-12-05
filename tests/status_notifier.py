@@ -128,6 +128,7 @@ class Menu(dbus.service.Object):
 
 
 PASSWORD_ID = "1Password_status_icon_2"
+bus.request_name("org.foamy.TrayFixture")
 PASSWORD_BUS = dbus.service.BusName(f"org.freedesktop.StatusNotifierItem-{os.getpid()}-2", bus=bus)
 
 
@@ -172,7 +173,7 @@ class Item(dbus.service.Object):
             "Status": self.status,
             "IconName": self.icon_name,
             "IconPixmap": self.pixmap,
-            "ItemIsMenu": False,
+            "ItemIsMenu": self.item_id in ("asterisk", "foamy-path-icon"),
             "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), self.tooltip, ""), signature="sa(iiay)ss"),
         }
         if self.item_id == PASSWORD_ID:
