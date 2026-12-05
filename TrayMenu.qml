@@ -22,7 +22,15 @@ PanelKeyCatcher {
 
   // QsMenuEntry-like objects: text, icon, isSeparator, enabled, hasChildren,
   // buttonType, checkState.
-  property var entries: []
+  property ObjectModel entryModel: null
+  property var previewEntries: []
+  property int pageSize: TrayModel.MENU_PAGE_MAX
+  property var page: ({
+      index: 0,
+      count: 0,
+      entries: []
+    })
+  readonly property var entries: page.entries
   property int depth: 0
   // The submenu's own title, shown in the pinned back row.
   property string title: ""
@@ -33,10 +41,18 @@ PanelKeyCatcher {
 
   readonly property bool atRoot: depth === 0
   readonly property string headerTitle: TrayModel.menuLabel(title)
-  readonly property var hidden: TrayModel.hiddenRows(entries, atRoot, appTitle)
-  readonly property var stops: TrayModel.cursorStops(entries, hidden)
+  readonly property var hidden: TrayModel.hiddenRows(entries, atRoot && page.index === 0, appTitle)
+  readonly property bool atDepthLimit: depth >= TrayModel.MENU_DEPTH_MAX
+  readonly property bool hasBlockedChildren: atDepthLimit && entries.some(entry => entry.hasChildren)
+  readonly property var stops: {
+    const available = TrayModel.cursorStops(entries, hidden)
+    return hasBlockedChildren ? available.filter(i => !entries[i].hasChildren) : available
+  }
   // Inside a submenu, cursor stop 0 is the pinned back row.
   readonly property int backStops: atRoot ? 0 : 1
+  readonly property int rowStops: stops.length + backStops
+  readonly property int previousStop: page.index > 0 ? rowStops : -1
+  readonly property int nextStop: page.index + 1 < page.count ? rowStops + (previousStop >= 0 ? 1 : 0) : -1
   readonly property alias cursor: cursor
   readonly property alias flick: flick
   property bool keyboardLevelChange: false
@@ -48,11 +64,49 @@ PanelKeyCatcher {
   signal switchMenu(int direction)
 
   implicitWidth: FoamyStyle.menuWidth
-  implicitHeight: header.shownHeight + list.implicitHeight
+  implicitHeight: header.shownHeight + list.implicitHeight + footer.implicitHeight
 
   FoamyCursor {
     id: cursor
-    count: menu.stops.length + menu.backStops
+    count: menu.rowStops + (menu.previousStop >= 0 ? 1 : 0) + (menu.nextStop >= 0 ? 1 : 0)
+  }
+
+  // ObjectModel.values exposes the whole native list. Read only this page
+  // through the model's QObject role, before computing cursor stops or rows.
+  function loadPage(requested) {
+    const size = Math.max(1, Math.min(TrayModel.MENU_PAGE_MAX, pageSize))
+    const total = entryModel ? entryModel.rowCount() : previewEntries.length
+    const count = Math.ceil(total / size)
+    const index = Math.max(0, Math.min(requested, count - 1))
+    const end = Math.min(total, (index + 1) * size)
+    const items = []
+    for (let row = index * size; row < end; row++)
+      items.push(entryModel ? entryModel.data(entryModel.index(row, 0), Qt.UserRole) : previewEntries[row])
+    page = {
+      index: index,
+      count: count,
+      entries: items
+    }
+  }
+
+  onEntryModelChanged: loadPage(0)
+  onPreviewEntriesChanged: loadPage(0)
+  onPageSizeChanged: loadPage(0)
+  Connections {
+    target: menu.entryModel
+    function onValuesChanged() {
+      menu.loadPage(menu.page.index)
+    }
+  }
+
+  function changePage(direction, byKeys) {
+    wheel.scrollTo(0, false)
+    loadPage(page.index + direction)
+    menu.cursor.reset()
+    if (byKeys) {
+      menu.cursor.byKeys = true
+      menu.cursor.index = stops.length ? backStops : (nextStop >= 0 ? nextStop : previousStop)
+    }
   }
 
   function stopFor(row) {
@@ -63,13 +117,17 @@ PanelKeyCatcher {
   function entryAt(stop) {
     if (stop < backStops || stop >= cursor.count)
       return null
-    return entries[stops[stop - backStops]] || null
+    return stop < rowStops ? entries[stops[stop - backStops]] : null
   }
 
   // Whether it changed the level (a submenu or the way back).
-  function activate(stop) {
+  function activate(stop, byKeys) {
     if (stop < 0)
       return false
+    if (stop === previousStop || stop === nextStop) {
+      changePage(stop === previousStop ? -1 : 1, byKeys)
+      return false
+    }
     if (stop < backStops) {
       goBack()
       return true
@@ -100,6 +158,8 @@ PanelKeyCatcher {
   }
 
   function reset() {
+    if (page.index)
+      loadPage(0)
     keyboardLevelChange = false
     cursor.reset()
     wheel.scrollTo(0, false)
@@ -142,7 +202,7 @@ PanelKeyCatcher {
   // flag would light the next level the pointer opens.
   onActivateRequested: {
     keyboardLevelChange = true
-    if (!activate(cursor.index))
+    if (!activate(cursor.index, true))
       keyboardLevelChange = false
   }
   onCloseRequested: {
@@ -234,6 +294,78 @@ PanelKeyCatcher {
     }
   }
 
+  component PageButton: FoamyCursorSurface {
+    required property int step
+    required property int stop
+    width: FoamyStyle.controlHeight
+    height: width
+    enabled: stop >= 0
+    opacity: enabled ? 1 : FoamyStyle.disabledOpacity
+    foreground: FoamyPalette.text
+    hasCursor: enabled && menu.cursor.at(stop)
+    byKeys: menu.cursor.byKeys
+    onHovered: menu.cursor.hover(stop)
+    onClicked: if (enabled && !menu.pointerSettling)
+      menu.changePage(step, false)
+    Accessible.role: Accessible.Button
+    Accessible.name: step < 0 ? FoamyI18n.t("Previous page") : FoamyI18n.t("Next page")
+    FoamyIcon {
+      anchors.centerIn: parent
+      width: FoamyStyle.font.title
+      height: width
+      name: (parent.step < 0) !== parent.LayoutMirroring.enabled ? "chevron-left" : "chevron-right"
+      color: FoamyPalette.text
+    }
+  }
+
+  Column {
+    id: footer
+    anchors.bottom: parent.bottom
+    width: menu.width
+    Text {
+      visible: menu.hasBlockedChildren
+      width: parent.width
+      text: FoamyI18n.t("Submenu depth limit reached")
+      textFormat: Text.PlainText
+      wrapMode: Text.WordWrap
+      horizontalAlignment: Text.AlignHCenter
+      color: FoamyPalette.secondaryText
+      font.family: FoamyStyle.fontFamily
+      font.pixelSize: FoamyStyle.font.body
+      Accessible.role: Accessible.StaticText
+      Accessible.name: text
+    }
+    Item {
+      visible: menu.page.count > 1
+      width: parent.width
+      height: FoamyStyle.controlHeight
+      PageButton {
+        id: previousButton
+        anchors.left: parent.left
+        step: -1
+        stop: menu.previousStop
+      }
+      Text {
+        anchors.left: previousButton.right
+        anchors.right: nextButton.left
+        anchors.verticalCenter: parent.verticalCenter
+        horizontalAlignment: Text.AlignHCenter
+        text: FoamyI18n.t("Page %1 of %2", [menu.page.index + 1, menu.page.count])
+        textFormat: Text.PlainText
+        color: FoamyPalette.secondaryText
+        font.family: FoamyStyle.fontFamily
+        font.pixelSize: FoamyStyle.font.body
+        elide: Text.ElideRight
+      }
+      PageButton {
+        id: nextButton
+        anchors.right: parent.right
+        step: 1
+        stop: menu.nextStop
+      }
+    }
+  }
+
   // A wheel notch scrolls about three rows, however the mouse splits it.
   FoamyWheelScroll {
     id: wheel
@@ -244,7 +376,7 @@ PanelKeyCatcher {
     id: flick
     y: header.shownHeight
     width: menu.width
-    height: menu.height - header.shownHeight
+    height: Math.max(0, menu.height - header.shownHeight - footer.implicitHeight)
     contentWidth: width
     contentHeight: list.implicitHeight
     clip: true
@@ -272,7 +404,7 @@ PanelKeyCatcher {
 
           readonly property bool hiddenRow: !!menu.hidden[index]
           readonly property bool separator: !!modelData.isSeparator
-          readonly property bool rowEnabled: modelData.enabled !== false
+          readonly property bool rowEnabled: modelData.enabled !== false && !(menu.atDepthLimit && modelData.hasChildren)
           readonly property int stop: menu.stopFor(index)
           readonly property string label: TrayModel.menuLabel(modelData.text)
           readonly property string iconSource: TrayModel.iconSource(modelData.icon, function (name) {
@@ -281,6 +413,7 @@ PanelKeyCatcher {
           readonly property bool checkable: !separator && modelData.buttonType !== undefined && modelData.buttonType !== QsMenuButtonType.None
           readonly property bool checked: modelData.checkState === Qt.Checked
 
+          enabled: rowEnabled
           visible: !hiddenRow
           width: list.width
           implicitHeight: hiddenRow ? 0 : (separator ? FoamyStyle.gapLarge : FoamyStyle.controlHeight)
@@ -313,7 +446,7 @@ PanelKeyCatcher {
             onHovered: if (row.stop >= 0)
               cursor.hover(row.stop)
             onClicked: if (row.stop >= 0 && !menu.pointerSettling)
-              menu.activate(row.stop)
+              menu.activate(row.stop, false)
 
             FoamyIcon {
               visible: row.checkable && row.checked

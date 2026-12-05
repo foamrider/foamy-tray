@@ -11,7 +11,7 @@ host's plugins/bar/Bar.qml is loaded with its PanelWindow swapped for
 tests/qml/FakeBarWindow.qml; everything else is the host's code. Bar helper
 commands (omarchy-bar …) resolve to no-op stubs, no host script or binary is
 run. Each run gets the harness's private D-Bus session (foamy-kit 0.2.0):
-ten synthetic apps (tests/status_notifier.py) provide tray items and
+synthetic apps (tests/status_notifier.py) provide tray items and
 DBusMenus there, and the desktop's tray is never seen or touched.
 
 FOAMY_TRAY_KEEP=1 keeps the run directory (log, events) after a pass.
@@ -29,6 +29,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -42,6 +43,7 @@ STUBS = ("omarchy-bar", "omarchy-bar-text-color", "omarchy-shell", "omarchy", "h
 # events file; the helper-mode file makes it fail, hang until stopped, or
 # hang and ignore SIGTERM.
 FAKE_CONTEXT_MENU = """#!/bin/sh
+[ "$(cat "$FOAMY_TRAY_HELPER_MODE")" = missing ] && exit 127
 printf 'helper %s\\n' "$*" >> "$FOAMY_TRAY_EVENTS"
 case $(cat "$FOAMY_TRAY_HELPER_MODE" 2>/dev/null) in
   delay|release)
@@ -52,13 +54,7 @@ case $(cat "$FOAMY_TRAY_HELPER_MODE" 2>/dev/null) in
     trap '' TERM
     printf 'lookup ready %s\\n' "$1" >> "$FOAMY_TRAY_EVENTS"
     while [ "$(cat "$FOAMY_TRAY_HELPER_MODE")" = delay ]; do sleep 0.02; done
-    case "$1" in
-      foamy-plain) path=/org/foamy/Plain ;;
-      foamy-path-icon) path=/org/foamy/PathIcon ;;
-      *) exit 2 ;;
-    esac
-    busctl --user --timeout=1 call org.foamy.TrayFixture "$path" org.kde.StatusNotifierItem ContextMenu ii 0 0
-    exit "$?"
+    exec /usr/bin/python3 -I "$FOAMY_TRAY_MENU_FIXTURE" "$FOAMY_TRAY_DISPLAY_TOOLS" "$FOAMY_TRAY_REAL_MENU" "$1"
     ;;
   fail) exit 1 ;;
   hang)
@@ -223,6 +219,10 @@ def rendered_icon_problems(out_dir):
         # Qt composites premultiplied pixels. Unpremultiplication can round RGB by one.
         if any(abs(a - b) > 1 for a, b in zip(actual, expected, strict=True)):
             problems.append(f"native 1Password {frame} centre pixel {actual}, expected {expected}")
+    for frame, expected in (("first", (80, 100, 230, 255)), ("second", (200, 70, 65, 255))):
+        _, actual = icon_pixels(Path(out_dir) / f"discord-{frame}.png")
+        if actual != expected:
+            problems.append(f"native Discord {frame} centre pixel {actual}, expected {expected}")
     return problems
 
 
@@ -300,13 +300,16 @@ def run_host(harness, host_name, shots, theme, plugin, shell_path=PLUGIN / "test
         plugin=plugin,
         theme=theme,
         prefix=f"foamy-tray-runtime-{host_name}-",
-        fakebin={name: "#!/bin/sh\nexit 0\n" for name in STUBS} | {"omarchy-tray-context-menu": FAKE_CONTEXT_MENU},
+        fakebin={name: "#!/bin/sh\nexit 0\n" for name in STUBS}
+        | {"fixture-tray-menu": FAKE_CONTEXT_MENU, "omarchy-tray-context-menu": FAKE_CONTEXT_MENU},
     )
     build_hostbar(run.host, run.root / "hostbar")
     (run.base / "menu-image.png").write_bytes(png((90, 160, 255, 255)))
     status = run.base / "status"
     events = run.base / "events"
     helper_mode = run.base / "helper-mode"
+    # The real delayed lookup runs on the private bus with no compositor.
+    (run.base / "hyprctl").symlink_to("/usr/bin/false")
     status.write_text("Passive\n")
     events.write_text("")
     helper_mode.write_text("")
@@ -315,6 +318,9 @@ def run_host(harness, host_name, shots, theme, plugin, shell_path=PLUGIN / "test
     run.env.update(
         {
             "FOAMY_TRAY_STATUS": str(status),
+            "FOAMY_TRAY_MENU_FIXTURE": str(PLUGIN / "tests/app_menu_display.py"),
+            "FOAMY_TRAY_DISPLAY_TOOLS": str(run.base),
+            "FOAMY_TRAY_REAL_MENU": str(plugin.parent / "real-app-menu.py"),
             "FOAMY_TRAY_EVENTS": str(events),
             "FOAMY_TRAY_HELPER_MODE": str(helper_mode),
             "FOAMY_TRAY_THEME": theme,
@@ -423,10 +429,21 @@ def main():
     sys.path.insert(0, str(KIT / "preview"))
     import harness
 
-    results = [
-        run_host(harness, host, args.shots, args.theme, Path(args.plugin).resolve(), args.shell)
-        for host in harness.available_hosts(what="tray runtime")
-    ]
+    # Delay selected lookups before launching the shipped helper on the private bus.
+    with tempfile.TemporaryDirectory(prefix="foamy-tray-fixture-") as fixture:
+        staged = Path(fixture) / "plugin"
+        shutil.copytree(
+            Path(args.plugin).resolve(), staged, ignore=shutil.ignore_patterns(".git", "__pycache__", "out")
+        )
+        if (staged / "app-menu.py").is_file():
+            (staged / "app-menu.py").rename(staged.parent / "real-app-menu.py")
+            (staged / "app-menu.py").write_text(
+                'import os, sys\nos.execvp("fixture-tray-menu", ["fixture-tray-menu", *sys.argv[1:]])\n'
+            )
+        results = [
+            run_host(harness, host, args.shots, args.theme, staged, args.shell)
+            for host in harness.available_hosts(what="tray runtime")
+        ]
     return 0 if all(results) else 1
 
 

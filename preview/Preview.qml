@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import Quickshell
 import "../kit"
@@ -69,7 +71,7 @@ Item {
         depth: preview.previewState === "submenu" || preview.previewState === "long" ? 1 : 0
         title: preview.previewState === "long" ? "Stations" : "Friends"
         appTitle: "Steam"
-        entries: preview.previewState === "submenu" ? preview.subEntries : preview.previewState === "long" ? preview.longEntries : preview.rootEntries
+        previewEntries: preview.previewState === "submenu" ? preview.subEntries : preview.previewState === "long" ? preview.longEntries : preview.rootEntries
       }
     }
   }

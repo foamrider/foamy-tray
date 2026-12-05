@@ -10,28 +10,56 @@ import zlib
 
 import dbus
 
-HELPER = runpy.run_path(str(Path(__file__).resolve().parents[1] / "onepassword-pixmap.py"))
+HELPER = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tray-pixmap.py"))
 ITEM = "1Password_status_icon_"
 SERVICE = "org.freedesktop.StatusNotifierItem-"
 
 
 class DiscoveryTest(unittest.TestCase):
-    def test_generation_matches_both_registration_and_item(self):
-        for number in ("1", "2", "1234567890"):
-            with self.subTest(number=number):
+    def test_registration_forms_pin_id_and_frame_to_the_same_endpoint(self):
+        for entry, service, path in (
+            (f"{SERVICE}22-1", f"{SERVICE}22-1", "/StatusNotifierItem"),
+            (":1.22/org/discord/Tray", ":1.22", "/org/discord/Tray"),
+            ("org.discord.App/Indicator", "org.discord.App", "/Indicator"),
+        ):
+            with self.subTest(entry=entry):
                 bus = Mock()
-                valid = f"{SERVICE}22-{number}"
-                names = [f"{SERVICE}11-43", valid + "/StatusNotifierItem", f"{SERVICE}33-{number}"]
-                bus.get_name_owner.side_effect = [":1.0", ":1.22", ":1.33"]
-                bus.call_blocking.side_effect = [dbus.Array(names, signature="s"), ITEM + number, ITEM + "43", b"frame"]
-                self.assertEqual(HELPER["native_frames"](bus, ITEM + number), b"frame")
-                self.assertEqual(bus.get_name_owner.call_args_list[1].args, (valid,))
-                self.assertEqual(bus.call_blocking.call_args.args[0], ":1.22")
+                bus.get_name_owner.side_effect = [":1.0", *([] if service.startswith(":") else [":1.22"]), ":1.33"]
+                bus.call_blocking.side_effect = [
+                    dbus.Array([entry, f"{SERVICE}33-2"], signature="s"),
+                    "discord_status_icon_1",
+                    "another-app",
+                    b"discord",
+                ]
+                self.assertEqual(HELPER["native_frames"](bus, "discord_status_icon_1"), b"discord")
+                self.assertEqual(bus.call_blocking.call_args.args[:2], (":1.22", path))
+
+    def test_attention_property_and_normal_fallback(self):
+        empty = dbus.Array([], signature="(iiay)")
+        absent = dbus.DBusException(name="org.freedesktop.DBus.Error.UnknownProperty")
+        for reply, expected in ((b"alert", b"alert"), (empty, b"ordinary"), (absent, b"ordinary")):
+            with self.subTest(reply=reply):
+                bus = Mock()
+                bus.call_blocking.side_effect = [dbus.Array([":1.22/Tray"], signature="s"), "app", reply, b"ordinary"]
+                self.assertEqual(HELPER["native_frames"](bus, "app", "attention"), expected)
+                keys = [call.args[5][1] for call in bus.call_blocking.call_args_list[2:]]
+                self.assertEqual(keys, ["AttentionIconPixmap"] + (["IconPixmap"] if expected == b"ordinary" else []))
+
+    def test_missing_attention_preserves_a_trusted_theme_source(self):
+        bus = Mock()
+        bus.call_blocking.side_effect = [
+            dbus.Array([":1.22/Tray"], signature="s"),
+            "app",
+            dbus.Array([], signature="(iiay)"),
+        ]
+        with self.assertRaises(ValueError):
+            HELPER["encode"](HELPER["native_frames"](bus, "app", "attention-only"))
+        self.assertEqual(bus.call_blocking.call_args.args[5][1], "AttentionIconPixmap")
 
     def test_ambiguous_and_invalid_ids(self):
-        for suffix in ("0", "01", "-1", "12345678901", "2\n"):
-            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
-                HELPER["native_frames"](Mock(), ITEM + suffix)
+        for invalid in ("", "a" * 256, "abc\x00", "2\n"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                HELPER["native_frames"](Mock(), invalid)
         bus = Mock()
         bus.get_name_owner.side_effect = [":1.0", ":1.11", ":1.12"]
         bus.call_blocking.side_effect = [

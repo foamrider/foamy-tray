@@ -1,3 +1,7 @@
 {
-  "Back": "Tilbake"
+  "Back": "Tilbake",
+  "Previous page": "Forrige side",
+  "Next page": "Neste side",
+  "Page %1 of %2": "Side %1 av %2",
+  "Submenu depth limit reached": "Grense for antall menynivåer nådd"
 }

@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.SystemTray
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -13,7 +14,7 @@ import "plugin/TrayModel.js" as TrayModel
 import "plugin/kit/FoamyText.js" as FoamyText
 
 // Offscreen integration test, run by tests/runtime.py: the host's real
-// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and ten synthetic apps on a
+// Bar.qml (Omarchy 4.5) hosts Foamy Tray, and synthetic apps on a
 // private D-Bus session supply tray items and DBusMenus. Covers the
 // tray-section hooks (sectionHost, sectionEdge, sectionShown, tray layout,
 // drag drop target), passive items, the open-panel mark, real mouse
@@ -45,6 +46,12 @@ ShellRoot {
   property int savedDeadline: 0
   readonly property var lookupActions: ["primary", "secondary", "close", "card", "app", "onlyMenu", "queued close", "unload"]
   property int lookupIndex: 0
+  readonly property var ownerChanges: ["reconnect", "passive", "renamed", "passive duplicate"]
+  property int ownerChangeIndex: 0
+  readonly property string ownerChange: ownerChanges[ownerChangeIndex] || ""
+  function menuPeers(selected, peer) {
+    status.setText("Active\n".repeat(6) + "\n".repeat(5) + selected + "\n" + peer + "\n")
+  }
   property int eventOffset: 0
   property bool lookupReleased: false
   Process {
@@ -627,9 +634,9 @@ ShellRoot {
       test.check(tip.indexOf("<b>Second</b> AAA") === 0 && tipLines.length <= FoamyText.TOOLTIP_LINES && tipLines.every(function (line) {
         return line.length <= FoamyText.TOOLTIP_CHARS
       }) && widest < 1920, "an oversized app tooltip is bounded: " + tipLines.length + " lines, " + tip.length + " chars, " + widest + " px")
-      test.check(TrayModel.replacementGlyph({
+      test.check(TrayModel.fallbackGlyph({
         id: "steam"
-      }) === String.fromCharCode(0xf1b6) && TrayModel.replacementGlyph({
+      }) === String.fromCharCode(0xf1b6) && TrayModel.fallbackGlyph({
         id: "remmina-icon"
       }) === String.fromCharCode(0xeb3a), "escaped Nerd Font glyphs survive in the QML engine")
       test.clickIcon(test.first, Qt.RightButton)
@@ -1142,7 +1149,7 @@ ShellRoot {
       // falls back to Activate.
       if (!test.settle(function () {
         var anchor = t.trayAnchor(test.spotify)
-        return TrayModel.showWindowEntry(anchor.windowApp, anchor.windowAppEntries) >= 0
+        return !!t.showWindowAction(anchor.windowApp, anchor.windowAppMenuModel)
       }, "its Show Spotify entry is loaded"))
         break
       // No Hyprland window offscreen, so the click goes to its "Show Spotify" entry.
@@ -1279,7 +1286,7 @@ ShellRoot {
       // Omarchy 4.5 has no helper: the start fails. A deadline past the
       // settle time shows that the failure itself ends the run.
       t.contextMenuDeadline = 60000
-      t.contextMenuCommand = "/nonexistent/omarchy-tray-context-menu"
+      helperMode.setText("missing")
       test.clickIcon(test.plain, Qt.RightButton)
       break
     case 154:
@@ -1288,7 +1295,7 @@ ShellRoot {
       }, "a helper that cannot start ends at once"))
         break
       test.check(test.helperRuns().length === 4 && !t.trayMenuOpen && !t.menuPopup.open, "without the helper, right-click on the app does nothing")
-      t.contextMenuCommand = "omarchy-tray-context-menu"
+      helperMode.setText("")
       t.contextMenuDeadline = test.savedDeadline
       test.clickIcon(test.plain, Qt.RightButton)
       break
@@ -1328,7 +1335,72 @@ ShellRoot {
           tray: []
         }
       }
-      test.stage = 160
+      test.stage = 170
+      break
+    case 170:
+      test.menuPeers("Active menu-app", "")
+      break
+    case 171:
+      if (!test.settle(() => test.anchorFor(t, "menu-app") && !t.contextMenuRunning, "the selected menu app is ready"))
+        break
+      t.contextMenuDeadline = 60000
+      test.eventOffset = test.eventLog().length
+      helperMode.setText("delay")
+      test.clickIcon(test.appIndex(t, "menu-app"), Qt.RightButton)
+      break
+    case 172:
+      if (!test.settle(() => test.eventLog().slice(test.eventOffset).includes("lookup ready menu-app"), "the app menu lookup is delayed before resolving its destination"))
+        break
+      if (test.ownerChange === "reconnect")
+        test.menuPeers("", "")
+      else if (test.ownerChange === "passive")
+        test.menuPeers("Passive menu-app", "")
+      else if (test.ownerChange === "renamed")
+        test.menuPeers("Active renamed-menu", "")
+      else
+        test.menuPeers("Active menu-app", "Passive menu-app")
+      break
+    case 173:
+      if (test.ownerChange === "passive duplicate") {
+        if (!test.settle(() => SystemTray.items.values.filter(item => item.id === "menu-app").length === 2, "the passive duplicate is registered"))
+          break
+      } else if (!test.settle(() => !test.anchorFor(t, "menu-app"), "the selected Id disappears from the bar"))
+        break
+      if (test.ownerChange === "reconnect")
+        test.menuPeers("Active menu-app", "")
+      break
+    case 174:
+      if (test.ownerChange === "reconnect" && !test.settle(() => !!test.anchorFor(t, "menu-app"), "a new app connection reuses the selected Id"))
+        break
+      // The other app must never receive a delayed click, even when its Id
+      // is once again the only visible match.
+      if (test.ownerChange !== "reconnect" && !test.settle(() => !t.contextMenuRunning, test.ownerChange + " cancels the lookup before release"))
+        break
+      helperMode.setText("release")
+      test.lookupReleased = false
+      lookupBarrier.running = true
+      break
+    case 175:
+      if (!test.settle(() => test.lookupReleased && !t.contextMenuRunning, "all delayed lookup processes have exited"))
+        break
+      test.check(!test.eventLog().slice(test.eventOffset).includes(" - context-menu"), test.ownerChange + " delivers no app menu")
+      if (test.ownerChange === "reconnect") {
+        test.clickIcon(test.appIndex(t, "menu-app"), Qt.RightButton)
+        test.stage = 177
+        break
+      }
+      test.menuPeers("", "")
+      break
+    case 177:
+      if (!test.settle(() => !t.contextMenuRunning && test.eventLog().slice(test.eventOffset).includes("/org/foamy/MenuApp - context-menu"), "a fresh click reaches the replacement app"))
+        break
+      test.menuPeers("", "")
+      test.stage = 176
+      break
+    case 176:
+      if (!test.settle(() => !SystemTray.items.values.some(item => item.title === "Menu fixture"), "the fixture apps leave the watcher"))
+        break
+      test.stage = ++test.ownerChangeIndex < test.ownerChanges.length ? 170 : 160
       break
     case 160:
       if (!test.settle(function () {
@@ -1525,7 +1597,7 @@ ShellRoot {
         break
       if (!test.settle(function () {
         const password = test.anchorFor(t, "1Password_status_icon_2")
-        return password && (!password.windowApp || password.windowAppEntries.length > 0)
+        return password && (!password.windowApp || password.windowAppMenuModel && password.windowAppMenuModel.rowCount() > 0)
       }, "the conflicting Spotify title has finished loading its click target"))
         break
       test.clickIcon(test.appIndex(t, "1Password_status_icon_2"), Qt.LeftButton)
@@ -1581,11 +1653,114 @@ ShellRoot {
         return parts.glyphs.length === 0 && parts.images.length === 1 && parts.images[0].status === Image.Ready
       }, "removing the override restores the native image"))
         break
+      test.eventOffset = test.eventLog().length
+      bar.barConfig = {
+        position: test.positions[test.orientation],
+        layout: {
+          left: ["foamy.tray"],
+          center: [],
+          right: ["foamy.tray"],
+          tray: []
+        }
+      }
+      status.setText("Active\n".repeat(10) + "Active first\n")
+      test.stage = 110
+      break
+    case 110:
+      if (!test.settle(function () {
+        const widgets = test.bar.moduleWidgets("foamy.tray")
+        return widgets.length === 2 && widgets.every(widget => test.nativeSource(widget, "discord_status_icon_1") && test.nativeSource(widget, "1Password_status_icon_2"))
+      }, "Discord and 1Password draw native images simultaneously on both tray widgets"))
+        break
+      test.captureDiscord(t, "first")
+      break
+    case 111:
+      if (!test.settle(() => test.discordGrabbed === "first", "Discord's first icon was rendered"))
+        break
+      status.setText("Active\n".repeat(10) + "Active second\n")
+      break
+    case 112:
+      if (!test.settle(function () {
+        return test.bar.moduleWidgets("foamy.tray").every(widget => {
+          const next = test.nativeSource(widget, "discord_status_icon_1")
+          return next && next !== test.lastDiscordSource && test.nativeSource(widget, "1Password_status_icon_2") === test.otherSource
+        })
+      }, "Discord refreshes on both widgets while 1Password keeps its own frame"))
+        break
+      test.check(test.eventLog().slice(test.eventOffset).split("\n").filter(line => line === "/org/foamy/Discord - pixmap-second").length === 1, "both widgets share a single read of Discord's updated frame")
+      test.captureDiscord(t, "second")
+      break
+    case 113:
+      if (!test.settle(() => test.discordGrabbed === "second", "Discord's updated icon was rendered"))
+        break
+      test.configure("right", true, true, {
+        id: "foamy.tray",
+        glyphs: {
+          discord: "D"
+        }
+      })
+      break
+    case 114:
+      if (!test.settle(function () {
+        const anchor = test.anchorFor(test.tray(), "discord_status_icon_1")
+        return anchor && test.iconParts(anchor).glyphs.some(glyph => glyph.text === "D") && !test.iconParts(anchor).images.length
+      }, "a configured Discord glyph overrides the published image"))
+        break
+      test.configure("right", true)
+      break
+    case 115:
+      if (!test.settle(() => test.nativeSource(test.tray(), "discord_status_icon_1") === test.lastDiscordSource, "removing the override restores Discord's current frame"))
+        break
+      status.setText("Active\n".repeat(10) + "Active invalid\n")
+      break
+    case 116:
+      if (!test.settle(function () {
+        const anchor = test.anchorFor(t, "discord_status_icon_1")
+        return test.eventLog().slice(test.eventOffset).includes("/org/foamy/Discord - pixmap-invalid") && anchor && test.iconParts(anchor).glyphs.some(glyph => glyph.text === "\u{f2d0}") && !test.iconParts(anchor).images.length
+      }, "invalid Discord data clears the frame and shows a fallback glyph"))
+        break
+      status.setText("Active\n".repeat(10) + "Gone\n")
+      break
+    case 117:
+      if (!test.settle(() => test.appIndex(t, "discord_status_icon_1") === -1 && test.nativeSource(t, "1Password_status_icon_2") === test.otherSource, "disconnecting Discord removes its item and preserves 1Password"))
+        break
+      status.setText("Active\n".repeat(10) + "Active first\n")
+      break
+    case 118:
+      if (!test.settle(() => test.nativeSource(t, "discord_status_icon_1") === test.firstDiscordSource, "a new Discord owner reusing the Id draws its own frame"))
+        break
+      status.setText("Active\n".repeat(10) + "Active first\n\n\nfill-registry\n")
+      break
+    case 119:
+      if (!test.settle(() => SystemTray.items.values.length === 65, "the watcher has 65 registered apps including passive items"))
+        break
+      helperMode.setText("delay")
+      test.clickIcon(test.appIndex(t, "foamy-plain"), Qt.RightButton)
+      test.check(!t.contextMenuRunning, "65 registered apps: the click starts no menu helper")
       test.finish()
       break
     }
     if (!test.waiting && !test.finished)
       driver.restart()
+  }
+  property string lastDiscordSource: ""
+  property string firstDiscordSource: ""
+  property string otherSource: ""
+  property string discordGrabbed: ""
+  function nativeSource(widget, id) {
+    const anchor = anchorFor(widget, id)
+    const images = anchor ? iconParts(anchor).images : []
+    return images.length === 1 && images[0].status === Image.Ready && String(images[0].source).startsWith("data:image/png;base64,") ? String(images[0].source) : ""
+  }
+  function captureDiscord(widget, frame) {
+    lastDiscordSource = nativeSource(widget, "discord_status_icon_1")
+    if (frame === "first")
+      firstDiscordSource = lastDiscordSource
+    otherSource = nativeSource(widget, "1Password_status_icon_2")
+    anchorFor(widget, "discord_status_icon_1").grabToImage(function (image) {
+      if (image.saveToFile(Quickshell.env("FOAMY_OUT") + "/discord-" + frame + ".png"))
+        discordGrabbed = frame
+    })
   }
   property string lastPasswordSource: ""
   function capturePassword(t, frame) {

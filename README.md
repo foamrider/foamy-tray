@@ -25,16 +25,17 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
 - Left-click runs the app's default action; right-click opens its menu;
   middle-click runs its secondary action; scrolling is passed to the app.
   For a menu-only tray item, left-click opens its menu too. An app that
-  draws its own menu, such as a Windows app under Wine, uses Omarchy 4.6's
-  `omarchy-tray-context-menu`, which asks the app to show its menu at the
-  pointer. A newer tray action or closing the tray cancels a pending
+  draws its own menu, such as a Windows app under Wine, uses a bounded lookup on Omarchy 4.6 to open its menu at the pointer.
+  Foamy checks up to 64 tray registrations and requests at most 16 IDs at a
+  time. The lookup uses the session bus and creates no temporary files. A newer tray action or closing the tray cancels a pending
   lookup. Repeated clicks for the same pending menu start one lookup.
-  The helper has a 10-second deadline. Omarchy 4.5 has no such helper.
-- Steam, Remmina and ChatGPT are drawn with theme-aware Omarchy font glyphs
-  and open their menus on left-click. Cloudflare WARP also opens its menu on
+  The lookup has a 10-second deadline. Omarchy 4.5 supports exported menus.
+- Steam, Remmina and ChatGPT use theme-aware Omarchy font glyphs when no
+  artwork is available. Left-click opens their menus. Cloudflare WARP also opens its menu on
   left-click. Spotify ignores the default action, so left-click brings its
   window back instead: it focuses the window, or, when Spotify is hidden to
-  the tray, uses its **Show Spotify** menu entry. These apps are recognised by their tray item id or title (never
+  the tray, uses **Show Spotify** if it is on the first menu page. You can
+  open later pages with a right-click. These apps are recognised by their tray item id or title (never
   by the tooltip, which apps change freely); other apps keep their default click behaviour.
 - Symbolic icons follow the bar foreground. For Cloudflare WARP, the tray
   draws the connected or disconnected tray image from the installed WARP
@@ -42,22 +43,26 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   white cloud and gray disconnected artwork readable on light bars. An
   urgent-colour dot marks a notification. If its packaged artwork
   is unavailable, the Cloudflare glyph shows a minus when disconnected.
-- The tray accepts installed theme names and Quickshell's in-memory image
-  data. Files named by an app and names found only in its own icon directory
-  leave an empty, clickable slot. Quickshell 0.3.2 also exposes deferred
-  pixmaps that can load client files while drawing. For these, the tray
-  reads 1Password’s native tray pixmap bytes on each icon change with
-  Omarchy’s existing `python-dbus` package. Its colours
-  and transparency come from the app. Other deferred pixmaps and unavailable
-  1Password frames use an installed theme icon matching the item’s ID, or a window glyph.
-  The `glyphs` setting lets you choose an app's glyph.
+- A configured `glyphs` override wins. Otherwise the tray displays the app’s
+  installed theme icon or its in-memory artwork. When Quickshell supplies a
+  deferred icon or a client filename, Foamy reads the app’s native
+  `IconPixmap` on the session bus using Omarchy’s existing `python-dbus`
+  package. This preserves colour and transparency when apps such as Discord
+  and 1Password change their icons. A status change can select the app’s
+  attention artwork. The last frame stays visible during refresh. All monitors
+  share one bounded reader.
+- Foamy never opens an app-supplied image path. For missing or invalid pixmaps
+  it keeps the theme icon matching a deferred item’s ID, then its fallback
+  glyph if available. An item with only a client filename keeps its clickable slot.
 
 ### Menus
 
 Menus use the foamy card: a 1px border, corners at twice Hyprland's
 `decoration:rounding` (zero keeps them square), and the menu grows to the
 screen's height before it scrolls. Submenus open inside the card, with a
-pinned back row.
+pinned back row. A page holds up to 64 entries. Use Previous or Next to reach
+the rest. Menus can open eight levels deep. At that limit the card marks
+deeper submenu entries and you can still use the other actions.
 
 | Key | Action |
 |---|---|
@@ -111,18 +116,19 @@ omarchy plugin validate .
 
 `tests/runtime.py` loads the real bar from each Omarchy shell selected by foamy-kit
 offscreen, in temporary HOME and XDG directories, with the bar's window
-swapped for an offscreen one. Ten synthetic
+swapped for an offscreen one. Eleven synthetic
 apps on the harness's private D-Bus session provide tray items and
-menus (six have none), so the desktop's own tray is never seen or touched, and no host script
+menus, so the desktop's own tray is never seen or touched, and no host script
 runs. The test exercises all four bar positions, tray-section layout and
 dragging, mouse actions, tooltips, glyph settings, keyboard navigation,
 scrolling, and popup anchoring as apps and neighbouring widgets change.
-A fake `omarchy-tray-context-menu` can delay its private-bus call while
+A test helper can delay its private-bus call while
 clicks, dismissal or widget removal replace it. The fixture also exercises
 helper failure, timeout and a missing helper (Omarchy 4.5). Set `FOAMY_HOST_45` or `FOAMY_HOST_46`
 to the matching release’s shell directory to test another installation.
 It checks long and multiline text, trusted menu image data, theme icons,
-WARP's four states, and a clickable fallback for ambiguous pixmaps.
+WARP's four states, simultaneous native artwork across two widgets, Discord’s
+changing pixels and glyph override, and fallback for invalid pixmaps.
 An inotify watch detects opens of ordinary client PNGs by path or through
 the client's icon directory. `--shots DIR` saves screenshots.
 

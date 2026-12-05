@@ -40,24 +40,16 @@ BarWidget {
   })
   readonly property int trayItemExtent: Style.bar.iconSlot
 
-  // Quickshell 0.3.2 omits the service address from its QML item. Match
-  // only an unambiguous native ID, counting passive registrations as well.
-  readonly property var passwordItem: {
-    const matches = SystemTray.items.values.filter(entry => entry.id.length <= 32 && /^1Password_status_icon_[1-9][0-9]{0,9}$/.test(entry.id))
-    const item = matches.length === 1 ? matches[0] : null
-    return visible && item && item.status !== Status.Passive && !TrayModel.customGlyph(item, setting("glyphs", null)) && /^image:\/\/qspixmap\/[0-9]+\/[0-9]+$/.test(item.icon) ? item : null
-  }
-  // A bar exists per monitor. The host lists all instances of this widget,
-  // so only the first visible one needing this frame owns the reader.
-  readonly property var passwordHost: passwordItem && hostBar ? hostBar.moduleWidgets(moduleName).find(widget => widget.passwordItem === passwordItem) : null
-  readonly property OnePasswordPixmap loadedPasswordReader: passwordReader.item as OnePasswordPixmap
-  readonly property string passwordFrame: loadedPasswordReader ? loadedPasswordReader.image : ""
+  // Every monitor uses the same SNI objects. The first visible widget owns
+  // the reads, including those requested by peers with different overrides.
+  readonly property var pixmapWidgets: hostBar ? hostBar.moduleWidgets(moduleName).filter(widget => widget.visible) : []
+  readonly property var pixmapHost: pixmapWidgets.length ? pixmapWidgets[0] : null
+  readonly property TrayPixmaps pixmaps: pixmapReader.item as TrayPixmaps
   Loader {
-    id: passwordReader
-    active: root.passwordHost === root
-    sourceComponent: OnePasswordPixmap {
-      itemId: root.passwordItem ? root.passwordItem.id : ""
-      revision: root.passwordItem ? root.passwordItem.icon : ""
+    id: pixmapReader
+    active: root.pixmapHost === root
+    sourceComponent: TrayPixmaps {
+      widgets: root.pixmapWidgets
     }
   }
 
@@ -143,6 +135,8 @@ BarWidget {
   }
 
   function enterSubmenu(entry, title) {
+    if (submenuDepth >= TrayModel.MENU_DEPTH_MAX)
+      return
     var opener = submenuOpenerComponent.createObject(root, {
       menu: entry
     })
@@ -201,7 +195,7 @@ BarWidget {
 
   // Right-click: the app's exported DBusMenu in the card, or, for an app
   // that exports none and draws its own (a Windows app under Wine), the
-  // host's helper. Quickshell can only show DBusMenus: its item.display()
+  // bounded lookup helper. Quickshell can only show DBusMenus: its item.display()
   // only logs "No menu present" and never calls the app's ContextMenu.
   function openContextMenu(item, anchorItem) {
     if (!item)
@@ -212,14 +206,25 @@ BarWidget {
       askAppMenu(item, anchorItem)
   }
 
-  // timeout owns the helper's process group, including its busctl lookups.
-  property string contextMenuCommand: "omarchy-tray-context-menu"
+  // The timeout also owns any short-lived pointer query started by the helper.
+  readonly property string appMenuPath: decodeURIComponent(Qt.resolvedUrl("app-menu.py").toString().replace(/^file:\/\//, ""))
   property int contextMenuDeadline: 10000
-  // The newest requested Id stays claimed during startup and while a
-  // previous helper exits. Only the latest request may start afterwards.
-  property string requestedMenuId: ""
-  readonly property bool contextMenuRunning: requestedMenuId !== "" || contextMenuHelper.busy
+  // Keep the clicked QObject and the Id it advertised at click time together.
+  property var requestedMenu: null
+  readonly property bool requestedMenuValid: ownsAppMenu(requestedMenu)
+  onRequestedMenuValidChanged: if (requestedMenu && !requestedMenuValid)
+    cancelAppMenu()
+  readonly property bool contextMenuRunning: requestedMenu !== null || contextMenuHelper.busy
   readonly property var trayWidgets: hostBar ? hostBar.moduleWidgets(moduleName) : [root]
+
+  function ownsAppMenu(request) {
+    if (!request || !request.item || request.item.status === Status.Passive || request.item.id !== request.id)
+      return false
+    if (SystemTray.items.rowCount() > 64)
+      return false
+    const registered = SystemTray.items.values
+    return registered.indexOf(request.item) >= 0 && !registered.some(peer => peer !== request.item && peer.id === request.id)
+  }
 
   function cancelAppMenus() {
     for (const widget of trayWidgets)
@@ -227,19 +232,18 @@ BarWidget {
   }
 
   function cancelAppMenu() {
-    requestedMenuId = ""
+    requestedMenu = null
     if (contextMenuHelper.busy && !contextMenuHelper.cancelled) {
       contextMenuHelper.cancelled = true
-      // HUP retires the entire lookup group and lets the host helper's
-      // EXIT trap remove its temporary directory.
+      // HUP retires the entire lookup group when another action takes ownership.
       if (contextMenuHelper.running)
         contextMenuHelper.signal(1)
     }
   }
 
   function askAppMenu(item, anchorItem) {
-    const id = TrayModel.contextMenuId(item)
-    if (id && trayWidgets.some(widget => widget.requestedMenuId === id))
+    const id = TrayModel.itemId(item)
+    if (id && trayWidgets.some(widget => widget.requestedMenu && widget.requestedMenu.item === item && widget.requestedMenu.id === id))
       return
     // Release every bar's obsolete lookup before the pointer changes owner.
     close()
@@ -247,17 +251,24 @@ BarWidget {
       console.warn("foamy.tray: not asking for a context menu: the tray item's Id is empty, too long or has control characters")
       return
     }
+    const request = {
+      item: item,
+      id: id
+    }
+    if (!ownsAppMenu(request))
+      return
     hideTooltipFor(anchorItem)
-    requestedMenuId = id
+    requestedMenu = request
     startAppMenu()
   }
 
   function startAppMenu() {
-    if (!requestedMenuId || contextMenuHelper.busy)
+    if (!ownsAppMenu(requestedMenu) || contextMenuHelper.busy)
       return
     contextMenuHelper.cancelled = false
     contextMenuHelper.busy = true
-    contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", contextMenuCommand, requestedMenuId]
+    // Keep glibc's thread arenas within the helper's address-space limit.
+    contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", "/usr/bin/env", "MALLOC_ARENA_MAX=1", "/usr/bin/python3", "-I", root.appMenuPath, requestedMenu.id]
     contextMenuHelper.running = true
   }
 
@@ -265,13 +276,23 @@ BarWidget {
     id: contextMenuHelper
     property bool busy: false
     property bool cancelled: false
+    stdinEnabled: true
+    stdout: SplitParser {
+      onRead: line => {
+        // The helper has pinned its destination. QML exposes no bus owner or
+        // path: a replacement already resolved while its model change is still
+        // undelivered here cannot be distinguished from the original.
+        if (line === "ready" && !contextMenuHelper.cancelled && root.ownsAppMenu(root.requestedMenu))
+          contextMenuHelper.write("open\n")
+      }
+    }
     onStarted: if (cancelled)
       signal(1)
     onRunningChanged: if (!running) {
       if (!cancelled)
-        root.requestedMenuId = ""
+        root.requestedMenu = null
       busy = false
-      if (root.requestedMenuId)
+      if (root.requestedMenu)
         Qt.callLater(root.startAppMenu)
     }
     onExited: function (exitCode, exitStatus) {
@@ -361,18 +382,21 @@ BarWidget {
   // Bring back the window of an app that hides to the tray: focus it when it
   // is mapped, else trigger the app's own "show" menu entry. False when
   // neither is there, so the caller can fall back to Activate.
-  function showAppWindow(app, menuEntries) {
+  function showAppWindow(app, model) {
     var win = TrayModel.appWindow(app, openWindows())
     if (win) {
       Hyprland.dispatch('hl.dsp.focus({ window = "address:' + win.address + '" })')
       return true
     }
-    var entries = menuEntries || []
-    var index = TrayModel.showWindowEntry(app, entries)
-    if (index < 0)
+    const entry = showWindowAction(app, model)
+    if (!entry)
       return false
-    entries[index].triggered()
+    entry.triggered()
     return true
+  }
+
+  function showWindowAction(app, model) {
+    return model ? TrayModel.showWindowEntry(app, model.rowCount(), row => model.data(model.index(row, 0), Qt.UserRole)) : null
   }
 
   // Bounded: the host sizes its tooltip popup to the app's text.
@@ -416,7 +440,6 @@ BarWidget {
     }
     TrayItem {
       required property int index
-      passwordImage: modelData === root.passwordItem && root.passwordHost ? root.passwordHost.passwordFrame : ""
       x: root.vertical ? (root.barSize - width) / 2 : index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0)
       y: root.vertical ? index * root.trayItemExtent + (root.sectionAtStart ? root.sectionExtent : 0) : (root.barSize - height) / 2
     }
@@ -484,7 +507,7 @@ BarWidget {
 
     body: Component {
       TrayMenu {
-        entries: root.currentChildren ? root.currentChildren.values : []
+        entryModel: root.currentChildren
         depth: root.submenuDepth
         title: root.currentTitle
         appTitle: root.activeTrayItem ? String(root.activeTrayItem.title || root.activeTrayItem.id || "") : ""
@@ -547,12 +570,9 @@ BarWidget {
     readonly property string warpState: TrayModel.warpState(modelData)
     // Special cases are matched by the item's id or title (TrayModel.js),
     // never by its tooltip.
-    readonly property string replacementGlyph: TrayModel.replacementGlyph(modelData, root.setting("glyphs", null))
-    required property string passwordImage
-    readonly property string iconSource: replacementGlyph ? "" : passwordImage || TrayModel.warpArtwork(warpState) || TrayModel.iconSource(modelData.icon, function (name) {
-      return Quickshell.hasThemeIcon(name)
-    }, modelData.id)
-    readonly property string displayGlyph: replacementGlyph || (iconSource && !(warpState && trayImage.failed) ? "" : TrayModel.fallbackGlyph(modelData))
+    readonly property string replacementGlyph: TrayModel.customGlyph(trayItemRoot.modelData, root.setting("glyphs", null))
+    readonly property string iconSource: replacementGlyph ? "" : TrayModel.warpArtwork(warpState) || (root.pixmapHost?.pixmaps?.imageFor(trayItemRoot.modelData) ?? "") || TrayModel.iconSource(trayItemRoot.modelData.icon, name => Quickshell.hasThemeIcon(name), trayItemRoot.modelData.id)
+    readonly property string displayGlyph: replacementGlyph || (iconSource && !(warpState && trayImage.failed) ? "" : TrayModel.fallbackGlyph(trayItemRoot.modelData))
     readonly property bool primaryClickOpensMenu: TrayModel.primaryClickOpensMenu(modelData)
     // Apps that hide to the tray and ignore Activate (Spotify).
     readonly property var windowApp: TrayModel.windowApp(modelData)
@@ -567,12 +587,12 @@ BarWidget {
         return
       }
       root.cancelAppMenus()
-      if (!windowApp || !root.showAppWindow(windowApp, windowAppEntries))
+      if (!windowApp || !root.showAppWindow(windowApp, windowAppMenuModel))
         modelData.activate()
     }
 
     // Kept open so the "show" entry is already loaded when the icon is clicked.
-    readonly property var windowAppEntries: windowAppMenu.children ? windowAppMenu.children.values : []
+    readonly property var windowAppMenuModel: windowAppMenu.children
     QsMenuOpener {
       id: windowAppMenu
       menu: trayItemRoot.windowApp ? trayItemRoot.modelData.menu : null

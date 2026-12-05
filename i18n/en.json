@@ -1,3 +1,7 @@
 {
-  "Back": "Back"
+  "Back": "Back",
+  "Previous page": "Previous page",
+  "Next page": "Next page",
+  "Page %1 of %2": "Page %1 of %2",
+  "Submenu depth limit reached": "Submenu depth limit reached"
 }

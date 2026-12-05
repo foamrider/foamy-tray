@@ -35,7 +35,7 @@ test("falls back to the title when the id is random or generic", () => {
 test("never matches on the tooltip", () => {
   assert.equal(Model.appKind(spotify), "spotify")
   assert.equal(Model.appKind({ id: "qbittorrent", title: "qBittorrent", tooltipTitle: "Steam deck image" }), "")
-  assert.equal(Model.replacementGlyph(spotify), "")
+  assert.equal(Model.fallbackGlyph(spotify), "")
   assert.equal(Model.primaryClickOpensMenu(spotify), false)
 })
 
@@ -49,10 +49,10 @@ test("needs a whole word, not a substring", () => {
 })
 
 test("special cases keep their glyphs and click behaviour", () => {
-  assert.equal(Model.replacementGlyph(steam), "\u{f1b6}")
-  assert.equal(Model.replacementGlyph(remmina), "\u{eb3a}")
-  assert.equal(Model.replacementGlyph({ id: "chrome_status_icon_1", title: "ChatGPT" }), "\u{ec81}")
-  assert.equal(Model.replacementGlyph(warp), "")
+  assert.equal(Model.fallbackGlyph(steam), "\u{f1b6}")
+  assert.equal(Model.fallbackGlyph(remmina), "\u{eb3a}")
+  assert.equal(Model.fallbackGlyph({ id: "chrome_status_icon_1", title: "ChatGPT" }), "\u{ec81}")
+  assert.equal(Model.fallbackGlyph(warp), "\u{e792}")
   assert.equal(Model.primaryClickOpensMenu(warp), true)
   assert.equal(Model.primaryClickOpensMenu(steam), true)
   assert.equal(Model.primaryClickOpensMenu({ id: "nm-applet", onlyMenu: true }), true)
@@ -188,34 +188,33 @@ test("the app's most recently focused window wins", () => {
   assert.equal(Model.appWindow(app, mixed).address, "0xAB12")
 })
 
-test("finds the menu entry that shows the window", () => {
+test("the show-window shortcut reads one page and stops as soon as it finds an enabled action", () => {
   const app = Model.windowApp(spotify)
-  // Spotify's real menu (busctl, read-only).
-  const entries = [
-    { text: "Minimize to Tray" },
-    { text: "Show Spotify" },
-    { isSeparator: true },
-    { text: "Exit" }
-  ]
-  assert.equal(Model.showWindowEntry(app, entries), 1)
-  const padded = "Show Spotify".padEnd(8193)
-  assert.equal(Model.showWindowEntry(app, [{ text: padded }, { text: " SHOW SPOTIFY " }]), 1)
-  assert.equal(Model.showWindowEntry(app, [{ text: "Show Spotify", enabled: false }]), -1)
-  assert.equal(Model.showWindowEntry(app, [{ text: "Exit" }]), -1)
-  assert.equal(Model.showWindowEntry(null, entries), -1)
+  const show = { text: " SHOW SPOTIFY " }
+  const entries = [{ text: "Show Spotify".padEnd(8193) }, { text: "Show Spotify", enabled: false }, show]
+  const calls = []
+  const read = index => { calls.push(index); return entries[index] }
+  assert.equal(Model.showWindowEntry(app, 65, read), show)
+  assert.deepEqual(calls, [0, 1, 2])
+  entries.splice(0, entries.length, ...Array(64).fill({ text: "Exit" }), show)
+  calls.length = 0
+  assert.equal(Model.showWindowEntry(app, entries.length, read), null)
+  assert.equal(calls.length, 64)
+  assert.equal(calls.at(-1), 63)
+  assert.equal(Model.showWindowEntry(null, entries.length, read), null)
 })
 
 test("the glyphs setting replaces an app's icon", () => {
   const glyphs = { Spotify: "\u{f1bc}", steam: "S", remmina: "  ", warp: 3 }
-  assert.equal(Model.replacementGlyph(spotify, glyphs), "\u{f1bc}")
-  assert.equal(Model.replacementGlyph({ id: "x", title: "Spotify" }, glyphs), "\u{f1bc}")
-  assert.equal(Model.replacementGlyph(steam, glyphs), "S")
-  // Blank or non-string entries keep the built-in glyph or the app's icon.
-  assert.equal(Model.replacementGlyph(remmina, glyphs), "\u{eb3a}")
-  assert.equal(Model.replacementGlyph(warp, glyphs), "")
-  assert.equal(Model.replacementGlyph({ id: "spotifyd" }, glyphs), "")
-  assert.equal(Model.replacementGlyph(spotify, null), "")
-  assert.equal(Model.replacementGlyph(spotify, ["\u{f1bc}"]), "")
+  assert.equal(Model.customGlyph(spotify, glyphs), "\u{f1bc}")
+  assert.equal(Model.customGlyph({ id: "x", title: "Spotify" }, glyphs), "\u{f1bc}")
+  assert.equal(Model.customGlyph(steam, glyphs), "S")
+  // Blank or non-string entries leave the icon selection to the tray.
+  assert.equal(Model.customGlyph(remmina, glyphs), "")
+  assert.equal(Model.customGlyph(warp, glyphs), "")
+  assert.equal(Model.customGlyph({ id: "spotifyd" }, glyphs), "")
+  assert.equal(Model.customGlyph(spotify, null), "")
+  assert.equal(Model.customGlyph(spotify, ["\u{f1bc}"]), "")
 })
 
 test("tooltips are the app's text", () => {
@@ -336,14 +335,14 @@ test("a huge icon URL is refused before any work on it", () => {
 })
 
 test("only a bounded, printable tray Id reaches the context-menu helper", () => {
-  assert.equal(Model.contextMenuId({ id: "wine-0x200d4-0" }), "wine-0x200d4-0")
-  assert.equal(Model.contextMenuId({ id: "-x" }), "-x")
-  const atBound = "a".repeat(Model.CONTEXT_MENU_ID_MAX)
-  assert.equal(Model.contextMenuId({ id: atBound }), atBound)
-  assert.equal(Model.contextMenuId({ id: atBound + "a" }), "")
+  assert.equal(Model.itemId({ id: "wine-0x200d4-0" }), "wine-0x200d4-0")
+  assert.equal(Model.itemId({ id: "-x" }), "-x")
+  const atBound = "a".repeat(Model.ITEM_ID_MAX)
+  assert.equal(Model.itemId({ id: atBound }), atBound)
+  assert.equal(Model.itemId({ id: atBound + "a" }), "")
   for (const id of ["", "a\nb", "a\u0000b", "tab\t", "del\u007f", "c1\u009b", 7, null, undefined])
-    assert.equal(Model.contextMenuId({ id }), "", JSON.stringify(id))
-  assert.equal(Model.contextMenuId(null), "")
+    assert.equal(Model.itemId({ id }), "", JSON.stringify(id))
+  assert.equal(Model.itemId(null), "")
 })
 
 console.log("RESULT: " + passed + " tray model tests passed")
