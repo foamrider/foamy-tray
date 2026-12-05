@@ -3,5 +3,8 @@
   "Previous page": "Forrige side",
   "Next page": "Neste side",
   "Page %1 of %2": "Side %1 av %2",
-  "Submenu depth limit reached": "Grense for antall menynivåer nådd"
+  "Submenu depth limit reached": "Grense for antall menynivåer nådd",
+  "Could not identify this app’s menu.": "Kunne ikke finne riktig meny for denne appen.",
+  "This menu is unavailable with more than 64 registered tray items.": "Denne menyen er utilgjengelig når mer enn 64 elementer er registrert i systemkurven.",
+  "Could not open this app’s menu.": "Kunne ikke åpne menyen for denne appen."
 }

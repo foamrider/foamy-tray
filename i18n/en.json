@@ -3,5 +3,8 @@
   "Previous page": "Previous page",
   "Next page": "Next page",
   "Page %1 of %2": "Page %1 of %2",
-  "Submenu depth limit reached": "Submenu depth limit reached"
+  "Submenu depth limit reached": "Submenu depth limit reached",
+  "Could not identify this app’s menu.": "Could not identify this app’s menu.",
+  "This menu is unavailable with more than 64 registered tray items.": "This menu is unavailable with more than 64 registered tray items.",
+  "Could not open this app’s menu.": "Could not open this app’s menu."
 }
