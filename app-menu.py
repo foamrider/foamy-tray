@@ -76,7 +76,7 @@ def registrations(bus):
         except GLib.Error as error:
             if Gio.DBusError.get_remote_error(error) != DAEMON + ".Error.NameHasNoOwner":
                 raise
-            owner = None
+            continue
         result.append((owner, path))
     return result
 
@@ -84,7 +84,7 @@ def registrations(bus):
 def read_ids(bus, batch):
     # Give silent apps a shared timeout without starting a process per item.
     loop = GLib.MainLoop()
-    pending = sum(owner is not None for owner, _ in batch)
+    pending = len(batch)
     values = [None] * len(batch)
     invalid = False
 
@@ -99,7 +99,7 @@ def read_ids(bus, batch):
                 raise ValueError("invalid Id type")
             values[index] = value.get_string()
         except GLib.Error:
-            pass  # A silent peer needs the Wine process check below.
+            pass  # find_item checks whether this unknown peer is still live.
         except (ValueError, MemoryError):
             invalid = True
         finally:
@@ -109,18 +109,14 @@ def read_ids(bus, batch):
 
     prop = GLib.Variant("(ss)", (SNI, "Id"))
     for index, (owner, path) in enumerate(batch):
-        if owner:
-            bus.call(owner, path, PROPERTIES, "Get", prop, None, FLAGS, 1000, None, received, index)
-    if pending:
-        loop.run()
+        bus.call(owner, path, PROPERTIES, "Get", prop, None, FLAGS, 1000, None, received, index)
+    loop.run()
     if invalid:
         raise ValueError("invalid Id reply")
     return values
 
 
 def possible_wine(bus, owner):
-    if owner is None:
-        return True
     try:
         pid = daemon_call(bus, "GetConnectionUnixProcessID", owner, "(u)")
         exe = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
@@ -140,8 +136,14 @@ def find_item(bus, wanted):
     for start in range(0, len(items), PARALLEL_IDS):
         batch = items[start : start + PARALLEL_IDS]
         for item, value in zip(batch, read_ids(bus, batch), strict=True):
-            if value is None and wanted.startswith("wine-") and possible_wine(bus, item[0]):
-                raise ValueError("possible silent Wine peer")
+            if not value:
+                owner, _ = item
+                # A disconnect may surface as NoReply. Only the daemon can
+                # distinguish that case from a live app with an unreadable Id.
+                if not daemon_call(bus, "NameHasOwner", owner, "(b)"):
+                    continue
+                if not wanted.startswith("wine-") or possible_wine(bus, owner):
+                    raise ValueError("unknown tray Id")
             if value == wanted:
                 if match is not None:
                     raise ValueError("ambiguous tray Id")
@@ -253,7 +255,8 @@ def xwayland_pointer(name, logical_width, dx, dy):
 
 
 def main():
-    # Capability marker only. Never execute the host's unbounded scanner.
+    # Keep the host's pointer conversion. Delegate to the host again once its
+    # scanner bounds registrations, concurrent lookups and response sizes.
     if len(sys.argv) != 2 or not valid_id(sys.argv[1]):
         return 1
     if not shutil.which("omarchy-tray-context-menu"):
@@ -268,12 +271,18 @@ def main():
         None,
     )
     owner, path = find_item(bus, sys.argv[1])
+    point = pointer()
+    # The widget must still own the click after lookup. Keep this exact
+    # endpoint through confirmation, even if its well-known name moves.
+    print("ready", flush=True)
+    if sys.stdin.buffer.readline(5) != b"open\n":
+        return 1
     bus.call_sync(
         owner,
         path,
         SNI,
         "ContextMenu",
-        GLib.Variant("(ii)", pointer()),
+        GLib.Variant("(ii)", point),
         GLib.VariantType.new("()"),
         FLAGS,
         1000,

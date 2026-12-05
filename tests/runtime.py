@@ -54,13 +54,7 @@ case $(cat "$FOAMY_TRAY_HELPER_MODE" 2>/dev/null) in
     trap '' TERM
     printf 'lookup ready %s\\n' "$1" >> "$FOAMY_TRAY_EVENTS"
     while [ "$(cat "$FOAMY_TRAY_HELPER_MODE")" = delay ]; do sleep 0.02; done
-    case "$1" in
-      foamy-plain) path=/org/foamy/Plain ;;
-      foamy-path-icon) path=/org/foamy/PathIcon ;;
-      *) exit 2 ;;
-    esac
-    busctl --user --timeout=1 call org.foamy.TrayFixture "$path" org.kde.StatusNotifierItem ContextMenu ii 0 0
-    exit "$?"
+    exec /usr/bin/python3 -I "$FOAMY_TRAY_MENU_FIXTURE" run "$FOAMY_TRAY_DISPLAY_TOOLS" "$1" "$FOAMY_TRAY_REAL_MENU"
     ;;
   fail) exit 1 ;;
   hang)
@@ -314,6 +308,8 @@ def run_host(harness, host_name, shots, theme, plugin, shell_path=PLUGIN / "test
     status = run.base / "status"
     events = run.base / "events"
     helper_mode = run.base / "helper-mode"
+    # The real delayed lookup runs on the private bus with no compositor.
+    (run.base / "hyprctl").symlink_to("/usr/bin/false")
     status.write_text("Passive\n")
     events.write_text("")
     helper_mode.write_text("")
@@ -322,6 +318,9 @@ def run_host(harness, host_name, shots, theme, plugin, shell_path=PLUGIN / "test
     run.env.update(
         {
             "FOAMY_TRAY_STATUS": str(status),
+            "FOAMY_TRAY_MENU_FIXTURE": str(PLUGIN / "tests/app-menu.py"),
+            "FOAMY_TRAY_DISPLAY_TOOLS": str(run.base),
+            "FOAMY_TRAY_REAL_MENU": str(plugin.parent / "real-app-menu.py"),
             "FOAMY_TRAY_EVENTS": str(events),
             "FOAMY_TRAY_HELPER_MODE": str(helper_mode),
             "FOAMY_TRAY_THEME": theme,
@@ -430,14 +429,14 @@ def main():
     sys.path.insert(0, str(KIT / "preview"))
     import harness
 
-    # Only substitute the app-drawn menu endpoint. The real helper is tested
-    # on a private bus with synthetic compositor replies by tests/app-menu.py.
+    # Delay selected lookups before launching the shipped helper on the private bus.
     with tempfile.TemporaryDirectory(prefix="foamy-tray-fixture-") as fixture:
         staged = Path(fixture) / "plugin"
         shutil.copytree(
             Path(args.plugin).resolve(), staged, ignore=shutil.ignore_patterns(".git", "__pycache__", "out")
         )
         if (staged / "app-menu.py").is_file():
+            (staged / "app-menu.py").rename(staged.parent / "real-app-menu.py")
             (staged / "app-menu.py").write_text(
                 'import os, sys\nos.execvp("fixture-tray-menu", ["fixture-tray-menu", *sys.argv[1:]])\n'
             )

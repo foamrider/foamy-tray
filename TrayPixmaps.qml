@@ -26,15 +26,18 @@ QtObject {
       if (!item || item.status === Status.Passive)
         continue
       const revision = item.icon
-      if (!revision || revision.length > TrayModel.ICON_URL_MAX || TrayModel.warpState(item))
+      const attention = item.status === Status.NeedsAttention
+      if ((!revision && !attention) || revision.length > TrayModel.ICON_URL_MAX || TrayModel.warpState(item))
         continue
-      if (TrayModel.iconSource(revision, name => Quickshell.hasThemeIcon(name)))
+      const trusted = TrayModel.iconSource(revision, name => Quickshell.hasThemeIcon(name))
+      if (trusted && !attention)
         continue
       if (widgets.some(widget => !TrayModel.customGlyph(item, widget.setting("glyphs", null))))
         result.push({
           item: item,
           id: id,
-          revision: revision
+          revision: revision,
+          mode: trusted ? "attention-only" : attention ? "attention" : "normal"
         })
     }
     return result
@@ -43,8 +46,19 @@ QtObject {
   property var entries: []
   property var reading: null
 
+  property int membershipRevision: 0
+  property int readMembership: 0
+
+  readonly property Connections registrations: Connections {
+    target: SystemTray.items
+    function onValuesChanged() {
+      root.membershipRevision++
+      root.schedule()
+    }
+  }
+
   function imageFor(item) {
-    const entry = entries.find(e => e.item === item && e.id === item.id && e.revision === item.icon)
+    const entry = entries.find(e => e.item === item && e.id === item.id)
     return entry && entry.image ? entry.image : ""
   }
 
@@ -52,38 +66,54 @@ QtObject {
   // so a frequently changing icon cannot starve another. Dropping an entry
   // also invalidates its outstanding read, even if the same Id returns.
   onRequestsChanged: {
-    const next = entries.filter(e => requests.some(r => e.item === r.item && e.id === r.id && e.revision === r.revision))
+    const next = entries.filter(e => requests.some(r => e.item === r.item && e.id === r.id && e.revision === r.revision && e.mode === r.mode))
     for (const request of requests) {
-      if (!next.some(e => e.item === request.item))
-        next.push(request)
+      if (!next.some(e => e.item === request.item)) {
+        // Keep the displayed frame until the read settles, only for the
+        // same registered object and Id. A replacement starts empty.
+        const previous = entries.find(e => e.item === request.item && e.id === request.id)
+        next.push(Object.assign({}, request, {
+          image: previous?.image ?? "",
+          pending: true
+        }))
+      }
     }
     entries = next
     schedule()
   }
 
+  // A live peer with an unknown Id makes discovery inconclusive. Retry once
+  // per membership change, after fresh requests, without evicting valid frames.
+  function nextEntry() {
+    return entries.find(e => e.pending) || entries.find(e => e.retryAfter !== undefined && e.retryAfter !== membershipRevision)
+  }
+
   function schedule() {
-    if (!reading && !coalesce.running && entries.some(e => e.image === undefined))
+    if (!reading && !coalesce.running && nextEntry())
       coalesce.start()
   }
 
   readonly property Timer coalesce: Timer {
     interval: 60
     onTriggered: {
-      const next = root.entries.find(e => e.image === undefined)
+      const next = root.nextEntry()
       if (next) {
+        root.readMembership = root.membershipRevision
         root.reading = next
-        root.reader.exec(["/usr/bin/python3", "-I", decodeURIComponent(Qt.resolvedUrl("tray-pixmap.py").toString().replace(/^file:\/\//, "")), next.id])
+        root.reader.exec(["/usr/bin/python3", "-I", decodeURIComponent(Qt.resolvedUrl("tray-pixmap.py").toString().replace(/^file:\/\//, "")), next.id, next.mode])
       }
     }
   }
 
-  function finish(frame) {
+  function finish(frame, retryAfter) {
     if (!reading)
       return
     entries = entries.map(e => e === reading ? {
         item: e.item,
         id: e.id,
         revision: e.revision,
+        mode: e.mode,
+        retryAfter: retryAfter,
         image: frame
       } : e)
     reading = null
@@ -96,8 +126,10 @@ QtObject {
     stdout: StdioCollector {
       id: bytes
     }
-    onExited: function (code) {
-      root.finish(code === 0 && bytes.text ? "data:image/png;base64," + bytes.text.trim() : "")
+    onExited: function (code, status) {
+      // The two-second process deadline can also interrupt discovery.
+      const retryable = code === 2 || status !== 0
+      root.finish(code === 0 && bytes.text ? "data:image/png;base64," + bytes.text.trim() : "", retryable ? root.readMembership : undefined)
     }
     // FailedToStart emits only runningChanged on Quickshell 0.3.2.
     onRunningChanged: if (!running && root.reading)

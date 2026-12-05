@@ -34,6 +34,28 @@ class DiscoveryTest(unittest.TestCase):
                 self.assertEqual(HELPER["native_frames"](bus, "discord_status_icon_1"), b"discord")
                 self.assertEqual(bus.call_blocking.call_args.args[:2], (":1.22", path))
 
+    def test_attention_property_and_normal_fallback(self):
+        empty = dbus.Array([], signature="(iiay)")
+        absent = dbus.DBusException(name="org.freedesktop.DBus.Error.UnknownProperty")
+        for reply, expected in ((b"alert", b"alert"), (empty, b"ordinary"), (absent, b"ordinary")):
+            with self.subTest(reply=reply):
+                bus = Mock()
+                bus.call_blocking.side_effect = [dbus.Array([":1.22/Tray"], signature="s"), "app", reply, b"ordinary"]
+                self.assertEqual(HELPER["native_frames"](bus, "app", "attention"), expected)
+                keys = [call.args[5][1] for call in bus.call_blocking.call_args_list[2:]]
+                self.assertEqual(keys, ["AttentionIconPixmap"] + (["IconPixmap"] if expected == b"ordinary" else []))
+
+    def test_missing_attention_preserves_a_trusted_theme_source(self):
+        bus = Mock()
+        bus.call_blocking.side_effect = [
+            dbus.Array([":1.22/Tray"], signature="s"),
+            "app",
+            dbus.Array([], signature="(iiay)"),
+        ]
+        with self.assertRaises(ValueError):
+            HELPER["encode"](HELPER["native_frames"](bus, "app", "attention-only"))
+        self.assertEqual(bus.call_blocking.call_args.args[5][1], "AttentionIconPixmap")
+
     def test_ambiguous_and_invalid_ids(self):
         for invalid in ("", "a" * 256, "abc\x00", "2\n"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):

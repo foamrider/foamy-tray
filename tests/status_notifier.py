@@ -218,6 +218,10 @@ class Item(dbus.service.Object):
     def ContextMenu(self, x, y):
         self.record("context-menu")
 
+    @dbus.service.signal(PROPS, signature="sa{sv}as")
+    def PropertiesChanged(self, interface, _changed, _invalidated):
+        pass
+
     @dbus.service.signal(SNI, signature="s")
     def NewStatus(self, status):
         pass
@@ -390,6 +394,31 @@ def poll_discord():
     return True
 
 
+def poll_menu_peers():
+    lines = status_file.read_text().splitlines()
+    for index, path in ((11, "/org/foamy/MenuApp"), (12, "/org/foamy/MenuPeer")):
+        fields = lines[index].split() if len(lines) > index else []
+        item = menu_peers.get(index)
+        if not fields:
+            if item:
+                item.remove_from_connection()
+                item.bus.close()
+                del menu_peers[index]
+            continue
+        _, item_id = fields
+        if item is None:
+            connection = dbus.bus.BusConnection(os.environ["FOAMY_TRAY_PRIVATE_BUS"])
+            item = Item(path, item_id, "Menu fixture", index, None, connection=connection)
+            menu_peers[index] = item
+        elif item.item_id != item_id:
+            item.item_id = item_id
+            item.PropertiesChanged(SNI, {"Id": item_id}, [])
+        item.poll()
+    return True
+
+
+menu_peers = {}
+GLib.timeout_add(50, poll_menu_peers)
 discord = None
 GLib.timeout_add(50, poll_discord)
 GLib.MainLoop().run()

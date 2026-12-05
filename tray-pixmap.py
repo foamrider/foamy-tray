@@ -20,7 +20,7 @@ def prop(bus, owner, path, interface, key):
     )
 
 
-def native_frames(bus, item_id):
+def registered_endpoint(bus, item_id):
     if not 1 <= len(item_id) <= 255 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in item_id):
         raise ValueError("invalid tray ID")
     registrations = prop(
@@ -68,6 +68,26 @@ def native_frames(bus, item_id):
             endpoint = (candidate, path)
     if endpoint is None:
         raise ValueError("tray item unavailable")
+    return endpoint
+
+
+def native_frames(bus, item_id, mode="normal"):
+    endpoint = registered_endpoint(bus, item_id)
+    if mode != "normal":
+        try:
+            frames = prop(bus, *endpoint, SNI, "AttentionIconPixmap")
+        except dbus.DBusException as error:
+            if error.get_dbus_name() not in (
+                "org.freedesktop.DBus.Error.UnknownProperty",
+                "org.freedesktop.DBus.Error.InvalidArgs",
+            ):
+                raise
+        else:
+            # Only a correctly typed empty list denotes absent artwork.
+            if not (isinstance(frames, dbus.Array) and frames.signature == "(iiay)" and not frames):
+                return frames
+        if mode == "attention-only":
+            raise ValueError("no attention pixmap")
     return prop(bus, *endpoint, SNI, "IconPixmap")
 
 
@@ -99,8 +119,11 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_AS, (48 << 20, 48 << 20))
     signal.alarm(2)
     try:
-        if len(sys.argv) != 2:
+        if len(sys.argv) != 3 or sys.argv[2] not in ("normal", "attention", "attention-only"):
             sys.exit(1)
-        print(encode(native_frames(dbus.SessionBus(), sys.argv[1])))
-    except (ValueError, dbus.DBusException, MemoryError):
+        print(encode(native_frames(dbus.SessionBus(), sys.argv[1], sys.argv[2])))
+    except dbus.DBusException as error:
+        # A registered peer whose Id timed out may disappear while the icon stays unchanged.
+        sys.exit(2 if error.get_dbus_name() == "org.freedesktop.DBus.Error.NoReply" else 1)
+    except (ValueError, MemoryError):
         sys.exit(1)

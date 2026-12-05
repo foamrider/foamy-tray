@@ -29,13 +29,14 @@ SECOND = SERVICE + "/Another"
 PYTHON = "/usr/bin/python3"
 
 
-def serve(root):
+def serve(root, peer=False):
     if os.environ["DBUS_SESSION_BUS_ADDRESS"] != f"unix:path={root}/bus":
         raise RuntimeError("fixture requires its own bus")
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
-    bus.request_name(WATCHER)
-    bus.request_name(SERVICE)
+    if not peer:
+        bus.request_name(WATCHER)
+    bus.request_name(SERVICE + ".Peer" if peer else SERVICE)
 
     class Endpoint(dbus.service.Object):
         def __init__(self, path):
@@ -69,13 +70,13 @@ def serve(root):
                 print(self.path, int(x), int(y), file=out)
 
     endpoints = [Endpoint(path) for path in ("/StatusNotifierWatcher", "/StatusNotifierItem", "/Another")]
-    print("ready", flush=True)
+    print(bus.get_unique_name() if peer else "ready", flush=True)
     GLib.MainLoop().run()
     for endpoint in endpoints:
         endpoint.remove_from_connection()
 
 
-def run_helper(root, wanted):
+def run_helper(root, wanted, helper):
     # Run the shipped entry point, including all limits, while mapping only
     # its two display queries to fixture programs. Never contact a display.
     original = subprocess.Popen
@@ -84,9 +85,9 @@ def run_helper(root, wanted):
         tools = {"/usr/bin/hyprctl": root / "hyprctl", "/usr/bin/xrandr": root / "xrandr"}
         return original([tools[argv[0]], *argv[1:]], **kwargs)
 
-    sys.argv = [str(HELPER), wanted]
+    sys.argv = [str(helper), wanted]
     with patch.object(subprocess, "Popen", start):
-        runpy.run_path(str(HELPER), run_name="__main__")
+        runpy.run_path(str(helper), run_name="__main__")
 
 
 def stop(proc):
@@ -175,12 +176,17 @@ class MenuTest(unittest.TestCase):
             json.dumps({"items": items, "/StatusNotifierItem": first, "/Another": second})
         )
 
-    def launch(self, wanted):
+    def launch(self, wanted, confirm=True):
         proc = subprocess.Popen(
-            [PYTHON, "-I", str(THIS), "run", str(self.root), wanted],
+            [PYTHON, "-I", str(THIS), "run", str(self.root), wanted, str(HELPER)],
             env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
         )
         self.addCleanup(stop, proc)
+        if confirm:
+            print("open", file=proc.stdin, flush=True)
         return proc
 
     def check_menu(self, wanted, expected):
@@ -205,8 +211,38 @@ class MenuTest(unittest.TestCase):
         self.fixture(second="no-reply")
         self.check_menu("wine-test", "/StatusNotifierItem 220 250\n")
         self.fixture(items=(FIRST, "org.foamy.Unowned"))
-        self.check_menu("wine-test", "")
+        self.check_menu("wine-test", "/StatusNotifierItem 220 250\n")
         self.fixture(items=(FIRST, "org.foamy.Unowned"), first="native")
+        self.check_menu("native", "/StatusNotifierItem 220 250\n")
+
+    def test_live_unknown_peer_blocks_native_id(self):
+        for unknown in (None, "no-reply", ""):
+            with self.subTest(unknown=unknown):
+                self.fixture(first="native", second=unknown)
+                self.check_menu("native", "")
+
+    def start_peer(self):
+        peer = subprocess.Popen(
+            [PYTHON, "-I", str(THIS), "peer", str(self.root)], env=self.env, stdout=subprocess.PIPE, text=True
+        )
+        self.addCleanup(stop, peer)
+        return peer, line_from(peer)
+
+    def test_reconnect_between_lookup_and_confirmation(self):
+        old, owner = self.start_peer()
+        self.fixture(items=[SERVICE + ".Peer"], first="native")
+        pending = self.launch("native", confirm=False)
+        self.assertEqual(line_from(pending), "ready")
+        self.assertEqual(self.menus.read_text(), "")
+        old.terminate()
+        old.wait(timeout=3)
+        _, replacement = self.start_peer()
+        self.assertNotEqual(owner, replacement)
+        print("open", file=pending.stdin, flush=True)
+        self.assertEqual(pending.wait(timeout=3), 1)
+        self.assertEqual(self.menus.read_text(), "")
+        # A stale unique registration cannot make the new native item ambiguous.
+        self.fixture(items=[owner, SERVICE + ".Peer"], first="native")
         self.check_menu("native", "/StatusNotifierItem 220 250\n")
 
     def test_silent_loader_identities(self):
@@ -292,9 +328,9 @@ class MenuTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "serve":
-        serve(Path(sys.argv[2]))
-    elif len(sys.argv) == 4 and sys.argv[1] == "run":
-        run_helper(Path(sys.argv[2]), sys.argv[3])
+    if len(sys.argv) == 3 and sys.argv[1] in ("serve", "peer"):
+        serve(Path(sys.argv[2]), peer=sys.argv[1] == "peer")
+    elif len(sys.argv) == 5 and sys.argv[1] == "run":
+        run_helper(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
     else:
         unittest.main()

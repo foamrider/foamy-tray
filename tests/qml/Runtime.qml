@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.SystemTray
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -45,6 +46,12 @@ ShellRoot {
   property int savedDeadline: 0
   readonly property var lookupActions: ["primary", "secondary", "close", "card", "app", "onlyMenu", "queued close", "unload"]
   property int lookupIndex: 0
+  readonly property var ownerChanges: ["reconnect", "passive", "renamed", "passive duplicate"]
+  property int ownerChangeIndex: 0
+  readonly property string ownerChange: ownerChanges[ownerChangeIndex] || ""
+  function menuPeers(selected, peer) {
+    status.setText("Active\n".repeat(6) + "\n".repeat(5) + selected + "\n" + peer + "\n")
+  }
   property int eventOffset: 0
   property bool lookupReleased: false
   Process {
@@ -1328,7 +1335,72 @@ ShellRoot {
           tray: []
         }
       }
-      test.stage = 160
+      test.stage = 170
+      break
+    case 170:
+      test.menuPeers("Active menu-app", "")
+      break
+    case 171:
+      if (!test.settle(() => test.anchorFor(t, "menu-app") && !t.contextMenuRunning, "the selected menu app is ready"))
+        break
+      t.contextMenuDeadline = 60000
+      test.eventOffset = test.eventLog().length
+      helperMode.setText("delay")
+      test.clickIcon(test.appIndex(t, "menu-app"), Qt.RightButton)
+      break
+    case 172:
+      if (!test.settle(() => test.eventLog().slice(test.eventOffset).includes("lookup ready menu-app"), "the app menu lookup is delayed before resolving its destination"))
+        break
+      if (test.ownerChange === "reconnect")
+        test.menuPeers("", "")
+      else if (test.ownerChange === "passive")
+        test.menuPeers("Passive menu-app", "")
+      else if (test.ownerChange === "renamed")
+        test.menuPeers("Active renamed-menu", "")
+      else
+        test.menuPeers("Active menu-app", "Passive menu-app")
+      break
+    case 173:
+      if (test.ownerChange === "passive duplicate") {
+        if (!test.settle(() => SystemTray.items.values.filter(item => item.id === "menu-app").length === 2, "the passive duplicate is registered"))
+          break
+      } else if (!test.settle(() => !test.anchorFor(t, "menu-app"), "the selected Id disappears from the bar"))
+        break
+      if (test.ownerChange === "reconnect")
+        test.menuPeers("Active menu-app", "")
+      break
+    case 174:
+      if (test.ownerChange === "reconnect" && !test.settle(() => !!test.anchorFor(t, "menu-app"), "a new app connection reuses the selected Id"))
+        break
+      // The other app must never receive a delayed click, even when its Id
+      // is once again the only visible match.
+      if (test.ownerChange !== "reconnect" && !test.settle(() => !t.contextMenuRunning, test.ownerChange + " cancels the lookup before release"))
+        break
+      helperMode.setText("release")
+      test.lookupReleased = false
+      lookupBarrier.running = true
+      break
+    case 175:
+      if (!test.settle(() => test.lookupReleased && !t.contextMenuRunning, "all delayed lookup processes have exited"))
+        break
+      test.check(!test.eventLog().slice(test.eventOffset).includes(" - context-menu"), test.ownerChange + " delivers no app menu")
+      if (test.ownerChange === "reconnect") {
+        test.clickIcon(test.appIndex(t, "menu-app"), Qt.RightButton)
+        test.stage = 177
+        break
+      }
+      test.menuPeers("", "")
+      break
+    case 177:
+      if (!test.settle(() => !t.contextMenuRunning && test.eventLog().slice(test.eventOffset).includes("/org/foamy/MenuApp - context-menu"), "a fresh click reaches the replacement app"))
+        break
+      test.menuPeers("", "")
+      test.stage = 176
+      break
+    case 176:
+      if (!test.settle(() => !SystemTray.items.values.some(item => item.title === "Menu fixture"), "the fixture apps leave the watcher"))
+        break
+      test.stage = ++test.ownerChangeIndex < test.ownerChanges.length ? 170 : 160
       break
     case 160:
       if (!test.settle(function () {

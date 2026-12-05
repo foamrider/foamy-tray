@@ -209,11 +209,20 @@ BarWidget {
   // The timeout also owns any short-lived pointer query started by the helper.
   readonly property string appMenuPath: decodeURIComponent(Qt.resolvedUrl("app-menu.py").toString().replace(/^file:\/\//, ""))
   property int contextMenuDeadline: 10000
-  // The newest requested Id stays claimed during startup and while a
-  // previous helper exits. Only the latest request may start afterwards.
-  property string requestedMenuId: ""
-  readonly property bool contextMenuRunning: requestedMenuId !== "" || contextMenuHelper.busy
+  // Keep the clicked QObject and the Id it advertised at click time together.
+  property var requestedMenu: null
+  readonly property bool requestedMenuValid: ownsAppMenu(requestedMenu)
+  onRequestedMenuValidChanged: if (requestedMenu && !requestedMenuValid)
+    cancelAppMenu()
+  readonly property bool contextMenuRunning: requestedMenu !== null || contextMenuHelper.busy
   readonly property var trayWidgets: hostBar ? hostBar.moduleWidgets(moduleName) : [root]
+
+  function ownsAppMenu(request) {
+    if (!request || !request.item || request.item.status === Status.Passive || request.item.id !== request.id)
+      return false
+    const registered = SystemTray.items.values
+    return registered.indexOf(request.item) >= 0 && !registered.some(peer => peer !== request.item && peer.id === request.id)
+  }
 
   function cancelAppMenus() {
     for (const widget of trayWidgets)
@@ -221,7 +230,7 @@ BarWidget {
   }
 
   function cancelAppMenu() {
-    requestedMenuId = ""
+    requestedMenu = null
     if (contextMenuHelper.busy && !contextMenuHelper.cancelled) {
       contextMenuHelper.cancelled = true
       // HUP retires the entire lookup group when another action takes ownership.
@@ -232,7 +241,7 @@ BarWidget {
 
   function askAppMenu(item, anchorItem) {
     const id = TrayModel.itemId(item)
-    if (id && trayWidgets.some(widget => widget.requestedMenuId === id))
+    if (id && trayWidgets.some(widget => widget.requestedMenu && widget.requestedMenu.item === item && widget.requestedMenu.id === id))
       return
     // Release every bar's obsolete lookup before the pointer changes owner.
     close()
@@ -240,17 +249,23 @@ BarWidget {
       console.warn("foamy.tray: not asking for a context menu: the tray item's Id is empty, too long or has control characters")
       return
     }
+    const request = {
+      item: item,
+      id: id
+    }
+    if (!ownsAppMenu(request))
+      return
     hideTooltipFor(anchorItem)
-    requestedMenuId = id
+    requestedMenu = request
     startAppMenu()
   }
 
   function startAppMenu() {
-    if (!requestedMenuId || contextMenuHelper.busy)
+    if (!ownsAppMenu(requestedMenu) || contextMenuHelper.busy)
       return
     contextMenuHelper.cancelled = false
     contextMenuHelper.busy = true
-    contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", "/usr/bin/python3", "-I", root.appMenuPath, requestedMenuId]
+    contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", "/usr/bin/python3", "-I", root.appMenuPath, requestedMenu.id]
     contextMenuHelper.running = true
   }
 
@@ -258,13 +273,23 @@ BarWidget {
     id: contextMenuHelper
     property bool busy: false
     property bool cancelled: false
+    stdinEnabled: true
+    stdout: SplitParser {
+      onRead: line => {
+        // The helper has pinned its destination. QML exposes no bus owner or
+        // path: a replacement already resolved while its model change is still
+        // undelivered here cannot be distinguished from the original.
+        if (line === "ready" && !contextMenuHelper.cancelled && root.ownsAppMenu(root.requestedMenu))
+          contextMenuHelper.write("open\n")
+      }
+    }
     onStarted: if (cancelled)
       signal(1)
     onRunningChanged: if (!running) {
       if (!cancelled)
-        root.requestedMenuId = ""
+        root.requestedMenu = null
       busy = false
-      if (root.requestedMenuId)
+      if (root.requestedMenu)
         Qt.callLater(root.startAppMenu)
     }
     onExited: function (exitCode, exitStatus) {

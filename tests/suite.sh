@@ -28,6 +28,7 @@ run /usr/bin/python3 -I tests/app-menu.py
 if ((ci || fast)); then
   skip "tests/runtime.py: offscreen Quickshell with the host bar"
 else
+  run /usr/bin/python3 -I tests/artwork.py
   run python3 -I tests/menu-bounds.py
   run python3 -I tests/runtime.py
 fi

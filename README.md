@@ -48,7 +48,9 @@ empty. The bar's open-panel mark sits under the icon whose menu is open.
   deferred icon or a client filename, Foamy reads the app’s native
   `IconPixmap` on the session bus using Omarchy’s existing `python-dbus`
   package. This preserves colour and transparency when apps such as Discord
-  and 1Password change their icons. All monitors share one bounded reader.
+  and 1Password change their icons. A status change can select the app’s
+  attention artwork. The last frame stays visible during refresh. All monitors
+  share one bounded reader.
 - Foamy never opens an app-supplied image path. For missing or invalid pixmaps
   it keeps the theme icon matching a deferred item’s ID, then its fallback
   glyph if available. An item with only a client filename keeps its clickable slot.
