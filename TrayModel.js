@@ -221,7 +221,7 @@ function cutMenuChars(chars) {
 }
 
 function menuLabel(value) {
-  var source = value === undefined || value === null ? "" : String(value)
+  var source = value == null ? "" : String(value)
   var chars = []
   var ws = []
   var hadBreak = false
@@ -240,7 +240,8 @@ function menuLabel(value) {
       i++
       continue
     }
-    if (code === 32 || code === 9 || code === 11 || code === 12 || (code >= 0xa0 && /\s/.test(source.charAt(i)))) {
+    // After controls and line breaks, the remaining ASCII values <= 32 are whitespace.
+    if (code <= 32 || (code >= 0xa0 && /\s/.test(source.charAt(i)))) {
       if (!hadBreak && chars.length + ws.length <= MENU_LABEL_MAX)
         ws.push(code <= 32 ? " " : source.charAt(i))
       i++
@@ -249,24 +250,17 @@ function menuLabel(value) {
     var flush = hadBreak ? [" "] : ws
     ws = []
     hadBreak = false
-    for (var w = 0; w < flush.length; w++) {
-      if (chars.length === MENU_LABEL_MAX)
-        return cutMenuChars(chars)
-      chars.push(flush[w])
-    }
-    var width = code >= 0xd800 && code <= 0xdbff && i + 1 < source.length
-      && source.charCodeAt(i + 1) >= 0xdc00 && source.charCodeAt(i + 1) <= 0xdfff ? 2 : 1
-    if (chars.length === MENU_LABEL_MAX)
+    chars.push(...flush)
+    if (chars.length >= MENU_LABEL_MAX)
       return cutMenuChars(chars)
+    var width = source.codePointAt(i) > 0xffff ? 2 : 1
     chars.push(source.slice(i, i + width))
     i += width
   }
   var tail = hadBreak ? [" "] : ws
-  for (var t = 0; t < tail.length; t++) {
-    if (chars.length === MENU_LABEL_MAX)
-      return cutMenuChars(chars)
-    chars.push(tail[t])
-  }
+  chars.push(...tail)
+  if (chars.length > MENU_LABEL_MAX)
+    return cutMenuChars(chars)
   if (i < source.length)
     return chars.length >= MENU_LABEL_MAX ? cutMenuChars(chars) : chars.join("") + "\u2026"
   return chars.join("")
