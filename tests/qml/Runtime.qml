@@ -44,6 +44,7 @@ ShellRoot {
   property int plain: -1
   // The tray's helper deadline, while a stage shortens it.
   property int savedDeadline: 0
+  property Process menuProcess: null
   readonly property var lookupActions: ["primary", "secondary", "close", "card", "app", "onlyMenu", "queued close", "unload"]
   property int lookupIndex: 0
   readonly property var ownerChanges: ["reconnect", "passive", "renamed", "passive duplicate"]
@@ -1283,11 +1284,12 @@ ShellRoot {
         break
       test.check(!t.trayMenuOpen && !t.menuPopup.open, "a failing helper opens no menu card")
       test.check(t.trayAnchor(test.plain).tooltipText() === FoamyI18n.t("Could not open this app’s menu."), "the clicked icon explains a failed menu request")
-      helperMode.setText("")
-      // Omarchy 4.5 has no helper: the start fails. A deadline past the
-      // settle time shows that the failure itself ends the run.
+      // A missing working directory makes QProcess fail before it can exec
+      // the timeout wrapper. An inner command exiting 127 cannot test this.
+      test.menuProcess = t.resources.find(child => child instanceof Process && child.command.includes(t.appMenuPath))
+      test.menuProcess.workingDirectory = Quickshell.env("FOAMY_OUT") + "/missing-directory"
       t.contextMenuDeadline = 60000
-      helperMode.setText("missing")
+      helperMode.setText("")
       test.clickIcon(test.plain, Qt.RightButton)
       break
     case 154:
@@ -1295,8 +1297,9 @@ ShellRoot {
         return !t.contextMenuRunning
       }, "a helper that cannot start ends at once"))
         break
-      test.check(test.helperRuns().length === 4 && !t.trayMenuOpen && !t.menuPopup.open, "without the helper, right-click on the app does nothing")
-      helperMode.setText("")
+      test.check(test.helperRuns().length === 4 && !t.trayMenuOpen && !t.menuPopup.open, "a failed start runs no helper and opens no card")
+      test.check(t.trayAnchor(test.plain).tooltipText() === FoamyI18n.t("Could not open this app’s menu."), "the clicked icon explains a failed process start")
+      test.menuProcess.workingDirectory = ""
       t.contextMenuDeadline = test.savedDeadline
       test.clickIcon(test.plain, Qt.RightButton)
       break

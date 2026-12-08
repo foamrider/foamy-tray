@@ -53,7 +53,18 @@ PanelKeyCatcher {
   readonly property int rowStops: stops.length + backStops
   readonly property int previousStop: page.index > 0 ? rowStops : -1
   readonly property int nextStop: page.index + 1 < page.count ? rowStops + (previousStop >= 0 ? 1 : 0) : -1
-  readonly property alias cursor: cursor
+  readonly property var cursorTargets: {
+    const targets = stops.map(row => entries[row])
+    if (!atRoot)
+      targets.unshift("back")
+    if (previousStop >= 0)
+      targets.push("previous")
+    if (nextStop >= 0)
+      targets.push("next")
+    return targets
+  }
+  onCursorTargetsChanged: menuCursor.replaceTargets(cursorTargets)
+  readonly property alias cursor: menuCursor
   readonly property alias flick: flick
   property bool keyboardLevelChange: false
 
@@ -67,8 +78,48 @@ PanelKeyCatcher {
   implicitHeight: header.shownHeight + list.implicitHeight + footer.implicitHeight
 
   FoamyCursor {
-    id: cursor
-    count: menu.rowStops + (menu.previousStop >= 0 ? 1 : 0) + (menu.nextStop >= 0 ? 1 : 0)
+    id: menuCursor
+    property var targets: []
+    count: targets.length
+
+    function replaceTargets(updated) {
+      // Capture the old entry before changing count can clamp its index.
+      const selected = targets[index]
+      targets = updated
+      const next = selected == null ? -1 : targets.indexOf(selected)
+      if (next < 0)
+        reset()
+      else {
+        index = next
+        if (byKeys)
+          Qt.callLater(menu.reveal)
+      }
+    }
+  }
+
+  // Rebuilding the rows can deliver hover to a different delegate under a
+  // stationary pointer. Only actual pointer movement takes over the cursor.
+  HoverHandler {
+    property point lastPosition: Qt.point(-1, -1)
+    onPointChanged: {
+      const at = point.scenePosition
+      if (at.x === lastPosition.x && at.y === lastPosition.y)
+        return
+      lastPosition = at
+      const inside = item => item.visible && item.contains(item.mapFromItem(menu, point.position))
+      if (inside(backRow))
+        menu.cursor.hover(0)
+      else if (inside(previousButton))
+        menu.cursor.hover(menu.previousStop)
+      else if (inside(nextButton))
+        menu.cursor.hover(menu.nextStop)
+      else if (inside(flick)) {
+        const pos = list.mapFromItem(menu, point.position)
+        const row = list.childAt(pos.x, pos.y) as MenuRow
+        if (row)
+          menu.cursor.hover(row.stop)
+      }
+    }
   }
 
   // ObjectModel.values exposes the whole native list. Read only this page
@@ -95,7 +146,11 @@ PanelKeyCatcher {
   Connections {
     target: menu.entryModel
     function onValuesChanged() {
-      menu.loadPage(menu.page.index)
+      // A live update can move the keyboard selection to another page.
+      const selected = menu.cursor.byKeys ? menu.cursor.targets[menu.cursor.index] : null
+      const row = selected && typeof selected === "object" ? menu.entryModel.indexOf(selected) : -1
+      const size = Math.max(1, Math.min(TrayModel.MENU_PAGE_MAX, menu.pageSize))
+      menu.loadPage(row < 0 ? menu.page.index : Math.floor(row / size))
     }
   }
 
@@ -170,6 +225,8 @@ PanelKeyCatcher {
     var entry = cursor.index - backStops
     if (entry < 0 || entry >= stops.length)
       return
+    // A reordered delegate can still have its old position until the next layout.
+    list.forceLayout()
     var row = rows.itemAt(stops[entry])
     if (!row)
       return
@@ -242,9 +299,8 @@ PanelKeyCatcher {
       width: header.width
       height: FoamyStyle.controlHeight
       foreground: FoamyPalette.text
-      hasCursor: cursor.at(0) && !menu.atRoot
+      hasCursor: menu.cursor.at(0) && !menu.atRoot
       byKeys: menu.cursor.byKeys
-      onHovered: cursor.hover(0)
       onClicked: if (!menu.pointerSettling)
         menu.goBack()
       Accessible.role: Accessible.Button
@@ -294,6 +350,11 @@ PanelKeyCatcher {
     }
   }
 
+  component MenuRow: Item {
+    required property int index
+    readonly property int stop: menu.stopFor(index)
+  }
+
   component PageButton: FoamyCursorSurface {
     required property int step
     required property int stop
@@ -304,7 +365,6 @@ PanelKeyCatcher {
     foreground: FoamyPalette.text
     hasCursor: enabled && menu.cursor.at(stop)
     byKeys: menu.cursor.byKeys
-    onHovered: menu.cursor.hover(stop)
     onClicked: if (enabled && !menu.pointerSettling)
       menu.changePage(step, false)
     Accessible.role: Accessible.Button
@@ -397,15 +457,13 @@ PanelKeyCatcher {
         id: rows
         model: menu.entries
 
-        delegate: Item {
+        delegate: MenuRow {
           id: row
           required property var modelData
-          required property int index
 
           readonly property bool hiddenRow: !!menu.hidden[index]
           readonly property bool separator: !!modelData.isSeparator
           readonly property bool rowEnabled: modelData.enabled !== false && !(menu.atDepthLimit && modelData.hasChildren)
-          readonly property int stop: menu.stopFor(index)
           readonly property string label: TrayModel.menuLabel(modelData.text)
           readonly property string iconSource: TrayModel.iconSource(modelData.icon, function (name) {
             return Quickshell.hasThemeIcon(name)
@@ -439,12 +497,10 @@ PanelKeyCatcher {
             visible: !row.separator
             anchors.fill: parent
             foreground: FoamyPalette.text
-            hasCursor: row.stop >= 0 && cursor.at(row.stop)
+            hasCursor: row.stop >= 0 && menu.cursor.at(row.stop)
             byKeys: menu.cursor.byKeys
             // Separators and disabled entries don't react to the pointer.
             cursorShape: row.stop >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onHovered: if (row.stop >= 0)
-              cursor.hover(row.stop)
             onClicked: if (row.stop >= 0 && !menu.pointerSettling)
               menu.activate(row.stop, false)
 
