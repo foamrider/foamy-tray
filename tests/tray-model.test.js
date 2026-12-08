@@ -4,15 +4,8 @@
 // stops and Tab between menus.
 "use strict"
 const assert = require("node:assert/strict")
-const path = require("node:path")
-const Model = require(path.join(__dirname, "..", "TrayModel.js"))
-
-let passed = 0
-function test(name, body) {
-  body()
-  passed++
-  console.log("PASS: " + name)
-}
+const test = require("node:test")
+const Model = require("../TrayModel.js")
 
 // Ids and titles seen on a real session (busctl, read-only).
 const warp = { id: "8F2qtUGjGB", title: "warp-taskbar", icon: "image://icon//usr/lib/warp/data/flutter_assets/assets/tray_icons/pngs/attention.png" }
@@ -344,5 +337,3 @@ test("only a bounded, printable tray Id reaches the context-menu helper", () => 
     assert.equal(Model.itemId({ id }), "", JSON.stringify(id))
   assert.equal(Model.itemId(null), "")
 })
-
-console.log("RESULT: " + passed + " tray model tests passed")
