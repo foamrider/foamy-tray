@@ -43,7 +43,6 @@ STUBS = ("omarchy-bar", "omarchy-bar-text-color", "omarchy-shell", "omarchy", "h
 # events file; the helper-mode file makes it fail, hang until stopped, or
 # hang and ignore SIGTERM.
 FAKE_CONTEXT_MENU = """#!/bin/sh
-[ "$(cat "$FOAMY_TRAY_HELPER_MODE")" = missing ] && exit 127
 printf 'helper %s\\n' "$*" >> "$FOAMY_TRAY_EVENTS"
 case $(cat "$FOAMY_TRAY_HELPER_MODE" 2>/dev/null) in
   delay|release)
