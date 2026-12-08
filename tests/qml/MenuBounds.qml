@@ -107,6 +107,22 @@ Window {
     })
   }
 
+  property QtObject openAction: QtObject {
+    property string text: "Open"
+    property bool enabled: true
+  }
+
+  function disableSelection() {
+    input.mouseMove(scene.contentItem, 1, 1, 0, Qt.NoButton, Qt.NoModifier)
+    menu.previewEntries = [openAction, sample[1]]
+    menu.reset()
+    key(Qt.Key_Down)
+    check(menu.entryAt(menu.cursor.index) === openAction, "Open is selected before it is disabled")
+    openAction.enabled = false
+    key(Qt.Key_Return)
+    check(menu.cursor.index === -1 && actions.join() === "Preferences,About,-1,dismiss", "disabling Open leaves its sibling unselected")
+  }
+
   function pages() {
     check(labels(menu).join() === "Open,Options", "expected two instantiated app rows, found " + labels(menu))
     menu.reset()
@@ -135,6 +151,7 @@ Window {
     key(Qt.Key_Backtab)
     key(Qt.Key_Escape)
     check(actions.join() === "Preferences,About,-1,dismiss", "app switching and close remain available")
+    disableSelection()
     menu.previewEntries = [
       {
         text: "One"
@@ -186,7 +203,7 @@ Window {
     }
   }
 
-  property bool testedFullMenu: false
+  property string nativeStage: "full"
   function afterNativeLayout() {
     // Deliver pointer events after Qt has positioned the new rows and pager.
     scene.contentItem.grabToImage(scene.nativePages)
@@ -194,8 +211,8 @@ Window {
   function nativePages() {
     try {
       const count = opener.children.rowCount()
-      if (!testedFullMenu && count === 129) {
-        testedFullMenu = true
+      if (nativeStage === "full" && count === 129) {
+        nativeStage = "shrink"
         const checkPage = (first, last) => {
           const rows = labels(menu)
           check(rows.length === last - first + 1 && rows.every((label, i) => label === "Action " + (first + i)), "expected D-Bus actions " + first + " through " + last + ", found " + rows)
@@ -206,8 +223,30 @@ Window {
         click("Next page")
         checkPage(129, 129)
         click("Action 129")
-      } else if (testedFullMenu && count === 65) {
+      } else if (nativeStage === "shrink" && count === 65) {
+        nativeStage = "reorder"
         check(labels(menu).join() === "Action 65" && find(menu, "Previous page")?.enabled && find(menu, "Next page")?.enabled === false, "shrinking on page three selects the new last page: " + labels(menu))
+        click("Previous page")
+        const first = find(menu, "Action 1")
+        input.mouseMove(first, first.width / 2, first.height / 2, 0, Qt.NoButton, Qt.NoModifier)
+        menu.reset()
+        key(Qt.Key_Down)
+        key(Qt.Key_Return)
+      } else if (nativeStage === "reorder" && count === 66) {
+        nativeStage = "crossPage"
+        check(labels(menu)[0] === "Action 2", "Action 2 moved to the first row")
+        check(menu.entryAt(menu.cursor.index)?.text === "Action 1", "the native menu keeps the selected entry after a layout update: " + menu.cursor.index)
+        const selected = find(menu, "Action 1")
+        const top = selected.mapToItem(menu.flick, 0, 0).y
+        check(top >= -1 && top + selected.height <= menu.flick.height + 1, "the keyboard-selected action remains visible after reorder")
+        key(Qt.Key_Return)
+      } else if (nativeStage === "crossPage" && count === 67) {
+        nativeStage = "remove"
+        check(menu.page.index === 1 && menu.entryAt(menu.cursor.index)?.text === "Action 1", "the selected action follows a native reorder onto the next page")
+        key(Qt.Key_Return)
+      } else if (nativeStage === "remove" && count === 66) {
+        check(menu.cursor.index === -1, "removing the selected native action clears the cursor")
+        key(Qt.Key_Return)
         console.log("FOAMY DONE")
         Qt.quit()
       }

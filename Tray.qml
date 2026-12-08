@@ -214,7 +214,7 @@ BarWidget {
   readonly property bool requestedMenuValid: ownsAppMenu(requestedMenu)
   onRequestedMenuValidChanged: if (requestedMenu && !requestedMenuValid)
     cancelAppMenu()
-  readonly property bool contextMenuRunning: requestedMenu !== null || contextMenuHelper.busy
+  readonly property bool contextMenuRunning: requestedMenu !== null || contextMenuHelper.request !== null
   readonly property var trayWidgets: hostBar ? hostBar.moduleWidgets(moduleName) : [root]
 
   function ownsAppMenu(request) {
@@ -232,13 +232,11 @@ BarWidget {
   }
 
   function cancelAppMenu() {
+    const active = requestedMenu && contextMenuHelper.request === requestedMenu
     requestedMenu = null
-    if (contextMenuHelper.busy && !contextMenuHelper.cancelled) {
-      contextMenuHelper.cancelled = true
-      // HUP retires the entire lookup group when another action takes ownership.
-      if (contextMenuHelper.running)
-        contextMenuHelper.signal(1)
-    }
+    // HUP retires the entire lookup group when another action takes ownership.
+    if (active && contextMenuHelper.running)
+      contextMenuHelper.signal(1)
   }
 
   function askAppMenu(item, anchorItem) {
@@ -271,11 +269,9 @@ BarWidget {
   }
 
   function startAppMenu() {
-    if (!ownsAppMenu(requestedMenu) || contextMenuHelper.busy)
+    if (!ownsAppMenu(requestedMenu) || contextMenuHelper.request)
       return
-    contextMenuHelper.anchor = requestedMenu.anchor
-    contextMenuHelper.cancelled = false
-    contextMenuHelper.busy = true
+    contextMenuHelper.request = requestedMenu
     // Keep glibc's thread arenas within the helper's address-space limit.
     contextMenuHelper.command = ["/usr/bin/timeout", "--kill-after=2s", String(contextMenuDeadline / 1000) + "s", "/usr/bin/env", "MALLOC_ARENA_MAX=1", "/usr/bin/python3", "-I", root.appMenuPath, requestedMenu.id]
     contextMenuHelper.running = true
@@ -283,35 +279,42 @@ BarWidget {
 
   Process {
     id: contextMenuHelper
-    property bool busy: false
-    property bool cancelled: false
-    property TrayItem anchor: null
+    property var request: null
+
+    function finish(completed, error) {
+      if (!completed || request !== completed)
+        return
+      if (root.requestedMenu === completed) {
+        if (error) {
+          if (completed.anchor)
+            completed.anchor.showMenuError(FoamyI18n.t("Could not open this app’s menu."))
+          console.warn("foamy.tray: context menu helper failed (" + error + ")")
+        }
+        root.requestedMenu = null
+      }
+      request = null
+      if (root.requestedMenu)
+        Qt.callLater(root.startAppMenu)
+    }
+
     stdinEnabled: true
     stdout: SplitParser {
       onRead: line => {
         // The helper has pinned its destination. QML exposes no bus owner or
         // path: a replacement already resolved while its model change is still
         // undelivered here cannot be distinguished from the original.
-        if (line === "ready" && !contextMenuHelper.cancelled && root.ownsAppMenu(root.requestedMenu))
+        if (line === "ready" && contextMenuHelper.request === root.requestedMenu && root.ownsAppMenu(root.requestedMenu))
           contextMenuHelper.write("open\n")
       }
     }
-    onStarted: if (cancelled)
+    onStarted: if (request !== root.requestedMenu)
       signal(1)
-    onRunningChanged: if (!running) {
-      if (!cancelled)
-        root.requestedMenu = null
-      busy = false
-      if (root.requestedMenu)
-        Qt.callLater(root.startAppMenu)
-    }
+    // FailedToStart only emits runningChanged. Let exited supply the actual
+    // result first, and ignore late completion for an already settled request.
+    onRunningChanged: if (!running && request)
+      Qt.callLater(finish, request, "failed to start")
     onExited: function (exitCode, exitStatus) {
-      if (!cancelled && (exitCode !== 0 || exitStatus !== 0)) {
-        if (anchor)
-          anchor.showMenuError(FoamyI18n.t("Could not open this app’s menu."))
-        console.warn("foamy.tray: context menu helper failed (exit " + exitCode + ", status " + exitStatus + ")")
-      }
-      anchor = null
+      finish(request, exitCode !== 0 || exitStatus !== 0 ? "exit " + exitCode + ", status " + exitStatus : "")
     }
   }
 
